@@ -1,0 +1,315 @@
+import { testDatabase } from './database/testing.js';
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import express from 'express';
+import { createHistoryStore } from './history.js';
+import { createReminderStore, createReminderEngine, normalizeWhatsAppPhone, reminderText } from './reminders.js';
+import { createAuth } from './auth.js';
+
+const clanTag = '#PPP';
+async function fixture(t, { remaining = 7200000, kind = 'normal', away = false, token = 'test-only' } = {}) {
+  const clock = { value: Date.UTC(2026, 11, 20, 12) };
+  const war = {
+    state: 'inWar',
+    teamSize: 2,
+    endTime: new Date(clock.value + remaining).toISOString(),
+    attacksPerMember: 2,
+    clan: {
+      tag: clanTag,
+      name: 'Mi clan',
+      stars: 2,
+      destructionPercentage: 40,
+      attacks: 1,
+      members: [
+        { tag: '#PYP', name: 'Sin atacar', mapPosition: 1 },
+        {
+          tag: '#PYY',
+          name: 'Ya atacó',
+          mapPosition: 2,
+          attacks: [{ order: 1, attackerTag: '#PYY', defenderTag: '#QQY', stars: 2, destructionPercentage: 80 }],
+        },
+      ],
+    },
+    opponent: {
+      tag: '#QQQ',
+      name: 'Rival',
+      stars: 0,
+      destructionPercentage: 0,
+      members: [{ tag: '#QQY', name: 'Objetivo', mapPosition: 1 }],
+    },
+  };
+  const history = createHistoryStore({ db: await testDatabase() });
+  t.after(async () => await history.close());
+  await history.track(clanTag);
+  await history.saveSnapshot({
+    clanTag,
+    kind,
+    war,
+    warTag: kind === 'cwl' ? '#CWLP' : null,
+    round: kind === 'cwl' ? 3 : null,
+  });
+  const now = () => clock.value,
+    store = createReminderStore({ history, now });
+  await store.saveContact(clanTag, '#PYP', '11 1234 5678');
+  await store.saveContact(clanTag, '#PYY', '11 8765 4321');
+  let fail = false,
+    requests = 0;
+  const engine = createReminderEngine({
+    history,
+    store,
+    now,
+    token: () => token,
+    apiFetch: async (url, options) => {
+      requests++;
+      assert.equal(options.headers.Authorization, 'Bearer test-only');
+      if (fail) throw Error('Offline');
+      const copy = structuredClone(war);
+      if (away) [copy.clan, copy.opponent] = [copy.opponent, copy.clan];
+      return { ok: true, json: async () => copy };
+    },
+  });
+  t.after(() => engine.stop());
+  return {
+    history,
+    store,
+    engine,
+    clock,
+    war,
+    fail: () => {
+      fail = true;
+    },
+    requests: () => requests,
+  };
+}
+
+test('normaliza celulares como JobDelivery y rechaza entradas inválidas', () => {
+  assert.equal(normalizeWhatsAppPhone('11 1234-5678'), '5491112345678');
+  assert.equal(normalizeWhatsAppPhone('+54 11 1234 5678'), '5491112345678');
+  assert.equal(normalizeWhatsAppPhone('0054 9 11 1234 5678'), '5491112345678');
+  assert.equal(normalizeWhatsAppPhone('+34 612 345 678'), '34612345678');
+  for (const invalid of [
+    '',
+    null,
+    '123',
+    'javascript:alert(1)',
+    '<script>1234567890</script>',
+    '+12345678901234567890',
+  ])
+    assert.equal(normalizeWhatsAppPhone(invalid), '');
+});
+test('no prepara antes del umbral y sí exactamente a dos horas, solo con cero ataques', async (t) => {
+  const f = await fixture(t, { remaining: 7200001 });
+  await f.engine.checkClan(clanTag, { force: true });
+  assert.equal((await f.store.list(clanTag)).reminders.length, 0);
+  f.clock.value++;
+  await f.engine.checkClan(clanTag, { force: true });
+  const rows = (await f.store.list(clanTag)).reminders;
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].memberTag, '#PYP');
+});
+test('CWL identifica al clan como oponente y excluye a quien ya usó su ataque', async (t) => {
+  const f = await fixture(t, { kind: 'cwl', away: true });
+  await f.engine.checkClan(clanTag, { force: true });
+  const rows = (await f.store.list(clanTag)).reminders;
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].kind, 'cwl');
+  assert.equal(rows[0].round, 3);
+  const link = await f.engine.link(clanTag, rows[0].id);
+  assert.match(link.message, /ronda 3 de CWL/);
+});
+test('preparación, guerra terminada, desactivación y ausencia de teléfono no generan enlaces', async (t) => {
+  const f = await fixture(t);
+  f.war.state = 'preparation';
+  await f.engine.checkClan(clanTag, { force: true });
+  assert.equal((await f.store.list(clanTag)).reminders.length, 0);
+  f.war.state = 'inWar';
+  await f.store.removeContact(clanTag, '#PYP');
+  await f.engine.checkClan(clanTag, { force: true });
+  assert.equal((await f.store.list(clanTag)).reminders.length, 0);
+  await f.store.saveContact(clanTag, '#PYP', '1112345678');
+  await f.store.setEnabled(clanTag, false);
+  await f.engine.checkClan(clanTag, { force: true });
+  assert.equal((await f.store.list(clanTag)).reminders.length, 0);
+});
+test('actualizar no duplica recordatorios y el enlace se prepara sin afirmar entrega', async (t) => {
+  const f = await fixture(t);
+  await f.engine.checkClan(clanTag, { force: true });
+  await f.engine.checkClan(clanTag, { force: true });
+  let rows = (await f.store.list(clanTag)).reminders;
+  assert.equal(rows.length, 1);
+  const link = await f.engine.link(clanTag, rows[0].id);
+  const url = new URL(link.href);
+  assert.equal(url.origin, 'https://wa.me');
+  assert.equal(url.pathname, '/5491112345678');
+  assert.equal(url.searchParams.get('text'), link.message);
+  assert.match(link.message, /2 h/);
+  assert.equal('sent' in link, false);
+  assert.equal('delivered' in link, false);
+  rows = (await f.store.list(clanTag)).reminders;
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].lastOpened, f.clock.value);
+});
+test('vuelve a consultar y bloquea el enlace si el jugador ya atacó', async (t) => {
+  const f = await fixture(t);
+  await f.engine.checkClan(clanTag, { force: true });
+  const id = (await f.store.list(clanTag)).reminders[0].id;
+  f.war.clan.members[0].attacks = [
+    { order: 2, attackerTag: '#PYP', defenderTag: '#QQY', stars: 3, destructionPercentage: 100 },
+  ];
+  f.war.clan.attacks = 2;
+  await assert.rejects(f.engine.link(clanTag, id), (e) => e.status === 409);
+  assert.equal((await f.store.list(clanTag)).reminders.length, 0);
+});
+test('no abre una guerra terminada ni una guerra distinta con el mismo clan', async (t) => {
+  const f = await fixture(t);
+  await f.engine.checkClan(clanTag, { force: true });
+  const id = (await f.store.list(clanTag)).reminders[0].id;
+  f.war.opponent.tag = '#GGG';
+  await assert.rejects(f.engine.link(clanTag, id), (e) => e.status === 409);
+  f.war.opponent.tag = '#QQQ';
+  f.clock.value += 7200000;
+  await assert.rejects(f.engine.link(clanTag, id), (e) => e.status === 409);
+  assert.equal((await f.store.list(clanTag)).reminders.length, 0);
+});
+test('errores de conexión y datos incompletos no crean ni abren recordatorios falsos', async (t) => {
+  const f = await fixture(t);
+  f.war.clan.attacks = 2;
+  await f.engine.checkClan(clanTag, { force: true });
+  assert.equal((await f.store.list(clanTag)).reminders.length, 0);
+  assert.match((await f.store.list(clanTag)).settings.lastError, /Faltan datos/);
+  f.war.clan.attacks = 1;
+  await f.engine.checkClan(clanTag, { force: true });
+  const id = (await f.store.list(clanTag)).reminders[0].id;
+  f.fail();
+  await assert.rejects(f.engine.link(clanTag, id), (e) => e.status === 503);
+});
+test('no utiliza datos demo ni expone recordatorios de otro clan', async (t) => {
+  const f = await fixture(t, { token: '' });
+  await f.engine.checkClan(clanTag, { force: true });
+  assert.equal((await f.store.list(clanTag)).reminders.length, 0);
+  assert.equal(f.requests(), 0);
+  await assert.rejects(f.engine.link('#GGG', 1), (e) => e.status === 404);
+});
+test('recordatorios y teléfonos sobreviven al reinicio sin duplicarse', async () => {
+  let h = createHistoryStore({ db: await testDatabase() });
+  try {
+    const now = Date.now(),
+      war = {
+        state: 'inWar',
+        teamSize: 1,
+        endTime: new Date(now + 3600000).toISOString(),
+        clan: {
+          tag: clanTag,
+          name: 'Clan',
+          stars: 0,
+          attacks: 0,
+          members: [{ tag: '#PYP', name: 'Jugador', mapPosition: 1 }],
+        },
+        opponent: { tag: '#QQQ', name: 'Rival', stars: 0, members: [] },
+      };
+    const saved = await h.saveSnapshot({ clanTag, kind: 'normal', war });
+    let store = createReminderStore({ history: h });
+    await store.saveContact(clanTag, '#PYP', '1112345678');
+    const row = await h.db.one('SELECT * FROM history_wars WHERE id=?', saved.id);
+    await store.apply(row, war);
+    await h.close();
+    h = createHistoryStore({ db: await testDatabase(false) });
+    store = createReminderStore({ history: h });
+    await store.apply(row, war);
+    assert.equal((await store.list(clanTag)).contacts.length, 1);
+    assert.equal((await store.list(clanTag)).reminders.length, 1);
+  } finally {
+    await h.close();
+  }
+});
+test('el texto usa los minutos reales y codifica caracteres del mensaje', () => {
+  const text = reminderText({
+    name: 'Pepe & Ana',
+    clanName: 'Clan #1',
+    kind: 'normal',
+    endTime: new Date(900000).toISOString(),
+    now: 0,
+  });
+  assert.match(text, /15 min/);
+  assert.match(text, /Pepe & Ana/);
+});
+test('la API protege los teléfonos y los enlaces con liderazgo actual y clan', async (t) => {
+  const old = process.env.COC_API_TOKEN;
+  process.env.COC_API_TOKEN = 'test-auth';
+  t.after(() => {
+    if (old === undefined) delete process.env.COC_API_TOKEN;
+    else process.env.COC_API_TOKEN = old;
+  });
+  const f = await fixture(t);
+  let leader = true;
+  const { router, db } = createAuth({
+    db: f.history.db,
+    reminderStore: f.store,
+    reminderEngine: f.engine,
+    sendMail: async () => {},
+    apiFetch: async (url) => ({
+      ok: true,
+      json: async () =>
+        url.includes('/players/')
+          ? { tag: '#PYP', role: leader ? 'leader' : 'member', clan: { tag: clanTag } }
+          : {
+              tag: clanTag,
+              memberList: [
+                { tag: '#PYP', name: 'Líder', role: 'leader' },
+                { tag: '#PYY', name: 'Otro' },
+              ],
+            },
+    }),
+  });
+  const cookie = 'test-cookie';
+  await db.run(
+    'INSERT INTO users(id,email,password,verified,player,clan) VALUES(1,?,?,?,?,?)',
+    'test@example.com',
+    'unused',
+    1,
+    '#PYP',
+    clanTag,
+  );
+  await db.run(
+    'INSERT INTO sessions VALUES(?,?,?)',
+    createHash('sha256').update(cookie).digest('hex'),
+    1,
+    Date.now() + 60000,
+  );
+  const app = express();
+  app.use('/api/auth', router);
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise((resolve) => server.once('listening', resolve));
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  });
+  async function call(path, { method = 'GET', body, session = true } = {}) {
+    const response = await fetch('http://127.0.0.1:' + server.address().port + '/api/auth/' + path, {
+      method,
+      headers: {
+        Origin: 'http://127.0.0.1:5173',
+        Cookie: session ? 'cc_session=' + cookie : '',
+        'Content-Type': 'application/json',
+      },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    return { status: response.status, body: await response.json() };
+  }
+  assert.equal((await call('reminders', { session: false })).status, 401);
+  const data = await call('reminders?clanTag=%23GGG');
+  assert.equal(data.status, 200);
+  assert.equal(data.body.clan.tag, clanTag);
+  assert.equal(data.body.reminders.length, 1);
+  assert.equal(
+    (await call('reminders/contacts/%23GGG', { method: 'PUT', body: { phone: '1112345678' } })).status,
+    400,
+  );
+  assert.equal((await call('reminders/settings', { method: 'PUT', body: { enabled: 'yes' } })).status, 400);
+  const id = data.body.reminders[0].id;
+  assert.equal((await call('reminders/' + id + '/open', { method: 'POST', body: {} })).status, 200);
+  leader = false;
+  assert.equal((await call('reminders')).status, 403);
+  assert.equal((await call('reminders/' + id + '/open', { method: 'POST', body: {} })).status, 403);
+});

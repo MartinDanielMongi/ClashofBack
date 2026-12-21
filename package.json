@@ -1,0 +1,23 @@
+{
+  "name": "dark-of-clans-backend",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.12.0 <23"
+  },
+  "scripts": {
+    "dev": "node --env-file-if-exists=.env --watch src/index.js",
+    "start": "node --env-file-if-exists=.env src/index.js",
+    "test": "node --env-file-if-exists=.env --test --test-concurrency=1",
+    "mail:test": "node --env-file-if-exists=.env src/mail-check.js",
+    "db:migrate": "node --experimental-sqlite --env-file-if-exists=.env scripts/migrate.js",
+    "db:railway": "node --experimental-sqlite --env-file-if-exists=.env --env-file-if-exists=.env.railway scripts/migrate.js --railway",
+    "db:local": "powershell.exe -NoProfile -File scripts/local-mysql.ps1"
+  },
+  "dependencies": {
+    "express": "^5.1.0",
+    "express-rate-limit": "^8.7.6",
+    "mysql2": "^3.15.3",
+    "nodemailer": "^10.6.8"
+  }
+}

@@ -1,0 +1,9 @@
+export function analyzeWar(war) {
+  if (!war.clan || war.state === 'notInWar') return null;
+  const limit = war.attacksPerMember ?? 2;
+  const opponents = new Map((war.opponent?.members ?? []).map(m => [m.tag, m]));
+  const members = [...(war.clan.members ?? [])].sort((a,b) => a.mapPosition-b.mapPosition).map(m => ({tag:m.tag,name:m.name,mapPosition:m.mapPosition,townhallLevel:m.townhallLevel,used:(m.attacks??[]).length,remaining:Math.max(0,limit-(m.attacks??[]).length)}));
+  const attacks = (war.clan.members??[]).flatMap(m => (m.attacks??[]).map(a => ({...a,attackerName:m.name,attackerPosition:m.mapPosition,defenderName:opponents.get(a.defenderTag)?.name??a.defenderTag,defenderPosition:opponents.get(a.defenderTag)?.mapPosition}))).sort((a,b)=>b.order-a.order);
+  return {attacksPerMember:limit,members,attacks,unusedAttacks:members.reduce((n,m)=>n+m.remaining,0),notAttacked:members.filter(m=>m.used===0),pending:members.filter(m=>m.remaining>0),averageStars:attacks.length?+(attacks.reduce((n,a)=>n+a.stars,0)/attacks.length).toFixed(2):null,averageDestruction:attacks.length?+(attacks.reduce((n,a)=>n+a.destructionPercentage,0)/attacks.length).toFixed(1):null,triples:attacks.filter(a=>a.stars===3).length};
+}
+export const demoWar={state:'inWar',teamSize:3,attacksPerMember:2,clan:{name:'Guardianes del Sur',stars:5,destructionPercentage:58.3,attacks:2,members:[{name:'Martin',tag:'#P0Y',mapPosition:1,townhallLevel:16,attacks:[{order:1,defenderTag:'#QQQ',stars:3,destructionPercentage:100},{order:2,defenderTag:'#PPP',stars:2,destructionPercentage:75}]},{name:'Luna',tag:'#PPY',mapPosition:2,townhallLevel:15},{name:'Valquiria',tag:'#PYY',mapPosition:3,townhallLevel:15}]},opponent:{name:'Furia del Norte',stars:3,destructionPercentage:33.3,attacks:1,members:[{name:'Defensor 1',tag:'#QQQ',mapPosition:1},{name:'Defensor 2',tag:'#PPP',mapPosition:2}]}};

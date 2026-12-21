@@ -1,0 +1,85 @@
+CREATE TABLE IF NOT EXISTS users (
+ id BIGINT PRIMARY KEY AUTO_INCREMENT, email VARCHAR(254) NOT NULL UNIQUE,
+ password VARCHAR(255) NOT NULL, verified TINYINT NOT NULL DEFAULT 0,
+ player VARCHAR(32) UNIQUE, clan VARCHAR(32), INDEX linked_clans(verified,clan)
+);
+CREATE TABLE IF NOT EXISTS sessions (
+ token CHAR(64) PRIMARY KEY, user BIGINT NOT NULL, expires BIGINT NOT NULL,
+ FOREIGN KEY (user) REFERENCES users(id), INDEX (expires)
+);
+CREATE TABLE IF NOT EXISTS confirmations (
+ token CHAR(64) PRIMARY KEY, user BIGINT NOT NULL, expires BIGINT NOT NULL,
+ FOREIGN KEY (user) REFERENCES users(id), INDEX (expires)
+);
+CREATE TABLE IF NOT EXISTS password_resets (
+ token CHAR(64) PRIMARY KEY, user BIGINT NOT NULL, expires BIGINT NOT NULL,
+ FOREIGN KEY (user) REFERENCES users(id), INDEX (expires)
+);
+CREATE TABLE IF NOT EXISTS mail_limits (limit_key CHAR(64) PRIMARY KEY, sent BIGINT NOT NULL, INDEX (sent));
+CREATE TABLE IF NOT EXISTS settings (clan VARCHAR(32) PRIMARY KEY,note TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS reputation (
+ clan VARCHAR(32) NOT NULL, tag VARCHAR(32) NOT NULL, joined BIGINT NOT NULL,
+ present TINYINT NOT NULL, counter BIGINT, donated BIGINT NOT NULL, PRIMARY KEY(clan,tag)
+);
+CREATE TABLE IF NOT EXISTS prize_feeders (
+ clan VARCHAR(32) PRIMARY KEY, tags TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS donation_seasons (
+ clan VARCHAR(32) NOT NULL, season_start BIGINT NOT NULL, observed_at BIGINT NOT NULL,
+ totals LONGTEXT NOT NULL, PRIMARY KEY(clan,season_start)
+);
+CREATE TABLE IF NOT EXISTS layouts (
+ id BIGINT PRIMARY KEY AUTO_INCREMENT, clan VARCHAR(32) NOT NULL, th INT NOT NULL,
+ kind VARCHAR(64) NOT NULL, title VARCHAR(100) NOT NULL, url VARCHAR(2048) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ created BIGINT NOT NULL, UNIQUE (clan,url)
+);
+CREATE TABLE IF NOT EXISTS prize_draws (
+ id BIGINT PRIMARY KEY AUTO_INCREMENT,clan VARCHAR(32) NOT NULL,title VARCHAR(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_as_ci NOT NULL,
+ minimum BIGINT NOT NULL, participants LONGTEXT NOT NULL, winner VARCHAR(32) NOT NULL,created BIGINT NOT NULL,
+ delivered BIGINT,UNIQUE(clan,title)
+);
+CREATE TABLE IF NOT EXISTS villages (
+ user BIGINT PRIMARY KEY, email_enabled TINYINT NOT NULL DEFAULT 0, summary LONGTEXT,
+ FOREIGN KEY (user) REFERENCES users(id)
+);
+CREATE TABLE IF NOT EXISTS village_alerts (
+ id BIGINT PRIMARY KEY AUTO_INCREMENT, user BIGINT NOT NULL, kind VARCHAR(32) NOT NULL,
+ name VARCHAR(255) NOT NULL,due BIGINT NOT NULL,source VARCHAR(32) NOT NULL,status VARCHAR(32) NOT NULL DEFAULT 'pending',
+ attempts INT NOT NULL DEFAULT 0,retry BIGINT NOT NULL DEFAULT 0, FOREIGN KEY(user) REFERENCES users(id),INDEX village_due(status,due)
+);
+CREATE TABLE IF NOT EXISTS tracked_clans (
+ clan_tag VARCHAR(32) PRIMARY KEY,created_at BIGINT NOT NULL,last_sync BIGINT,warnings LONGTEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS history_wars (
+ id BIGINT PRIMARY KEY AUTO_INCREMENT,clan_tag VARCHAR(32) NOT NULL,kind VARCHAR(16) NOT NULL,
+ war_key VARCHAR(128) NOT NULL,war_tag VARCHAR(32),season VARCHAR(32),round_number INT,
+ opponent_tag VARCHAR(32),opponent_name VARCHAR(255),state VARCHAR(32) NOT NULL,
+ end_time VARCHAR(32) NOT NULL,start_time VARCHAR(32),team_size INT,attack_limit INT NOT NULL,
+ outcome VARCHAR(32),coverage VARCHAR(32) NOT NULL,payload LONGTEXT NOT NULL,first_seen BIGINT NOT NULL,last_seen BIGINT NOT NULL,
+ UNIQUE(clan_tag,kind,war_key),INDEX history_clan_date(clan_tag,end_time)
+);
+CREATE TABLE IF NOT EXISTS history_members (
+ war_id BIGINT NOT NULL,tag VARCHAR(32) NOT NULL,name VARCHAR(255) NOT NULL,position INT,townhall INT,used INT NOT NULL,remaining INT NOT NULL,
+ PRIMARY KEY(war_id,tag),INDEX history_member_tag(tag,war_id),FOREIGN KEY(war_id) REFERENCES history_wars(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS history_attacks (
+ war_id BIGINT NOT NULL,attack_order INT NOT NULL,attacker_tag VARCHAR(32) NOT NULL,defender_tag VARCHAR(32),defender_name VARCHAR(255),
+ stars INT NOT NULL,destruction DOUBLE NOT NULL,duration INT,PRIMARY KEY(war_id,attack_order),
+ FOREIGN KEY(war_id) REFERENCES history_wars(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS reminder_settings (
+ clan_tag VARCHAR(32) PRIMARY KEY, enabled TINYINT NOT NULL DEFAULT 1,last_checked BIGINT,last_error TEXT
+);
+CREATE TABLE IF NOT EXISTS reminder_contacts (
+ clan_tag VARCHAR(32) NOT NULL,member_tag VARCHAR(32) NOT NULL,phone VARCHAR(32) NOT NULL,updated_at BIGINT NOT NULL,
+ PRIMARY KEY(clan_tag,member_tag)
+);
+CREATE TABLE IF NOT EXISTS war_reminders (
+ id BIGINT PRIMARY KEY AUTO_INCREMENT,war_id BIGINT NOT NULL,clan_tag VARCHAR(32) NOT NULL,member_tag VARCHAR(32) NOT NULL,
+ member_name VARCHAR(255) NOT NULL,clan_name VARCHAR(255) NOT NULL,end_time VARCHAR(32) NOT NULL,status VARCHAR(32) NOT NULL,
+ created_at BIGINT NOT NULL,last_opened BIGINT,UNIQUE(war_id,member_tag),INDEX(clan_tag,status),
+ FOREIGN KEY(war_id) REFERENCES history_wars(id)
+);
+CREATE TABLE IF NOT EXISTS dark_of_clans_migrations (
+ migration_id VARCHAR(100) PRIMARY KEY, applied_at BIGINT NOT NULL, details TEXT NOT NULL
+);
