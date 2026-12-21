@@ -13,15 +13,38 @@ function performance({ weightedStars, destruction, attacks, opportunities }) {
   return (60 * weightedStars / maxWeightedStars + 20 * destruction / 100 + 20 * attacks) / opportunities;
 }
 
+function summarizeDefense(rows) {
+  const evaluated = rows.filter(row => row?.attempts > 0);
+  const triples = evaluated.filter(row => row.stars === 3);
+  const points = evaluated.reduce((total, { attempts, stars }) => {
+    const resisted = stars === 3 ? attempts - 1 : attempts;
+    return total + Math.min(100, 25 * resisted + 20 * (3 - stars));
+  }, 0);
+  return {
+    wars: evaluated.length,
+    untouched: rows.filter(row => row?.attempts === 0).length,
+    unknown: rows.filter(row => row == null).length,
+    held: evaluated.length - triples.length,
+    firstTry: triples.filter(row => row.attempts === 1).length,
+    secondTry: triples.filter(row => row.attempts === 2).length,
+    thirdTry: triples.filter(row => row.attempts === 3).length,
+    fourthOrLater: triples.filter(row => row.attempts >= 4).length,
+    attemptsPerTriple: average(triples.reduce((n, row) => n + row.attempts, 0), triples.length),
+    score: average(points, evaluated.length),
+  };
+}
+
 export function recommendFormation(roster, rows) {
   const results = new Map();
   const fields = ['attacks', 'opportunities', 'stars', 'destruction', 'triples'];
   for (const row of rows) {
     const entry = results.get(row.tag) ?? {
       wars: 0, attacks: 0, opportunities: 0, stars: 0, destruction: 0, triples: 0,
+      defenses: [],
       weightedStars: 0, opponents: { lower: 0, equal: 0, higher: 0, unknown: 0 },
     };
     entry.wars++;
+    entry.defenses.push(row.defense);
     for (const field of fields) entry[field] += Number(row[field]);
     entry.weightedStars += row.stars;
     entry.opponents.unknown += row.attacks;
@@ -38,6 +61,11 @@ export function recommendFormation(roster, rows) {
   const baseline = samples.length
     ? samples.reduce((sum, m) => sum + performance(m), 0) / samples.length
     : null;
+  const defenses = new Map(roster.map(({ tag }) => [tag, summarizeDefense(results.get(tag)?.defenses ?? [])]));
+  const observed = [...defenses.values()].filter(d => d.wars);
+  const defenseBaseline = observed.length
+    ? observed.reduce((sum, d) => sum + d.score * d.wars, 0) / observed.reduce((n, d) => n + d.wars, 0)
+    : null;
   const players = roster.map(({ tag, name, townHall, heroes, units, spells, warStars, warPreference, score }) => {
     const record = results.get(tag);
     const { wars = 0, attacks = 0, opportunities = 0, stars = 0, destruction = 0, triples = 0 } = record ?? {};
@@ -46,12 +74,24 @@ export function recommendFormation(roster, rows) {
     const weight = Math.min(1, opportunities / 6);
     const recent = opportunities ? performance(record) : null;
     const adjusted = recent === null ? baseline : weight * recent + (1 - weight) * baseline;
+    const baseScore = adjusted === null ? score : (score + adjusted) / 2;
+    const defense = defenses.get(tag);
+    // Usar la misma escala para todo el equipo. Una aldea sin ataques recibidos
+    // no debe superar a las demás solo por quedar exenta del componente defensivo.
+    const confidence = Math.min(1, defense.wars / 3);
+    const adjustedDefense = defenseBaseline === null ? null
+      : confidence * (defense.score ?? 0) + (1 - confidence) * defenseBaseline;
     return {
       tag, name, townHall, warPreference, warStars, heroes: round(heroes), units: round(units), spells: round(spells),
       strength: round(score),
       performance: recent === null ? null : round(recent),
       adjustedPerformance: adjusted === null ? null : round(adjusted),
-      score: round(adjusted === null ? score : (score + adjusted) / 2),
+      defense: {
+        ...defense,
+        weight: round(20 * confidence),
+        adjusted: adjustedDefense === null ? null : round(adjustedDefense),
+      },
+      score: round(adjustedDefense === null ? baseScore : baseScore * 0.8 + adjustedDefense * 0.2),
       wars, attacks, opportunities, triples, stars,
       starsPerWar: average(stars, wars),
       starsPerAttack: average(stars, attacks),

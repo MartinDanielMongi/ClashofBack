@@ -13,6 +13,35 @@ function warTownHall(member) {
   const level = member.townhallLevel ?? member.townHallLevel;
   return Number.isInteger(level) && level > 0 ? level : null;
 }
+
+// El orden de la lista de miembros no indica cuándo atacó cada rival.
+function defensesByMember(clan, opponent) {
+  const received = new Map(clan.members.map(member => [member.tag, []]));
+  const attacks = (opponent?.members ?? []).flatMap(member => member.attacks ?? []);
+  for (const hit of attacks) received.get(hit.defenderTag)?.push(hit);
+  const complete = opponent?.attacks === attacks.length &&
+    attacks.every(hit => received.has(hit.defenderTag));
+  const result = new Map();
+  for (const member of clan.members) {
+    const hits = received.get(member.tag);
+    // Muchos registros históricos solo traen el contador individual.
+    const verified = member.opponentAttacks == null ? complete : member.opponentAttacks === hits.length;
+    if (!verified || hits.some(hit => !Number.isInteger(hit.stars) || hit.stars < 0 || hit.stars > 3))
+      continue;
+    if (hits.length > 1) {
+      if (hits.some(hit => !Number.isInteger(hit.order) || hit.order < 1) ||
+          new Set(hits.map(hit => hit.order)).size !== hits.length) continue;
+      hits.sort((a, b) => a.order - b.order);
+    }
+    const triple = hits.findIndex(hit => hit.stars === 3);
+    result.set(member.tag, {
+      attempts: triple === -1 ? hits.length : triple + 1,
+      stars: Math.max(0, ...hits.map(hit => hit.stars)),
+    });
+  }
+  return result;
+}
+
 function resultOf(war) {
   if (war.state !== 'warEnded') return null;
   if (['win', 'lose', 'tie'].includes(war.result)) return war.result;
@@ -339,11 +368,13 @@ export function createHistoryStore({ db }) {
     return wars.flatMap(({ id, attack_limit, payload }) => {
       const { clan, opponent } = JSON.parse(payload);
       const defenders = new Map((opponent?.members ?? []).map(m => [m.tag, warTownHall(m)]));
+      const defenses = defensesByMember(clan, opponent);
       return clan.members.map(member => {
         const townHall = warTownHall(member);
         const attacks = member.attacks ?? [];
         return {
           warId: id, tag: member.tag, opportunities: attack_limit, attacks: attacks.length,
+          defense: defenses.get(member.tag) ?? null,
           stars: attacks.reduce((total, attack) => total + attack.stars, 0),
           destruction: attacks.reduce((total, attack) => total + attack.destructionPercentage, 0),
           triples: attacks.filter(attack => attack.stars === 3).length,

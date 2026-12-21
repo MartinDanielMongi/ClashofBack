@@ -57,3 +57,59 @@ test('ajusta cada ataque por sus propias estrellas y conserva el valor si falta 
   assert.equal(find('B').score, find('C').score);
   assert.equal(find('D').weightedStarsPerAttack, null);
 });
+
+test('a igual aldea y ofensiva, resistir más intentos mejora el índice de titulares', () => {
+  const rows = roster.flatMap(({ tag }, i) => samples(tag, 3, 2, 2).map(row => ({
+    ...row, defense: { attempts: i + 1, stars: 3 },
+  })));
+  const { players } = recommendFormation(roster, rows);
+  assert.deepEqual(players.map(p => p.tag), ['E', 'D', 'C', 'B', 'A']);
+  assert.deepEqual(players.map(p => p.defense.score), [100, 75, 50, 25, 0]);
+  assert.deepEqual(players.map(p => p.score), [88, 83, 78, 73, 68]);
+  assert.ok(players.every(p => p.defense.weight === 20 && p.performance === 90));
+  assert.equal(players[1].defense.fourthOrLater, 3);
+  assert.equal(players[2].defense.thirdTry, 3);
+  assert.equal(players[4].defense.firstTry, 3);
+});
+
+test('promedia por guerra atacada y excluye del promedio de intentos las bases sin triple', () => {
+  const rows = samples('A', 5, 1, 1);
+  const defenses = [
+    { attempts: 2, stars: 2 }, { attempts: 1, stars: 3 }, { attempts: 4, stars: 3 },
+    { attempts: 0, stars: 0 }, null,
+  ];
+  const { players } = recommendFormation(roster, rows.map((row, i) => ({ ...row, defense: defenses[i] })));
+  const d = players.find(p => p.tag === 'A').defense;
+  assert.deepEqual(d, {
+    wars: 3, untouched: 1, unknown: 1, held: 1, firstTry: 1, secondTry: 0, thirdTry: 0,
+    fourthOrLater: 1, attemptsPerTriple: 2.5, score: 48.33, adjusted: 48.33, weight: 20,
+  });
+});
+
+test('sin ataques rivales no hay ajuste, una sola defensa pesa menos y los puntos tienen tope', () => {
+  const rows = samples('A', 3, 2, 2);
+  const get = () => recommendFormation(roster, rows).players.find(p => p.tag === 'A');
+  const original = get().score;
+  rows[1].defense = { attempts: 0, stars: 0 };
+  assert.equal(get().score, original);
+  assert.equal(get().defense.score, null);
+  rows[0].defense = { attempts: 6, stars: 1 };
+  assert.equal(get().defense.weight, 6.67);
+  assert.equal(get().defense.score, 100);
+  assert.equal(get().defense.attemptsPerTriple, null);
+  assert.equal(get().score, 88);
+});
+
+test('no haber sido atacado no mejora el puesto frente a una defensa media', () => {
+  const rows = roster.slice(0, 4).flatMap(({ tag }, i) => samples(tag, 3, 2, 2).map((row, n) => ({
+    ...row, defense: { attempts: i === 3 && n > 0 ? 0 : [1, 3, 0, 2][i], stars: 3 },
+  })));
+  const { players } = recommendFormation(roster, rows);
+  const find = tag => players.find(m => m.tag === tag);
+  assert.equal(find('C').defense.score, null);
+  assert.equal(find('C').defense.adjusted, 25);
+  assert.equal(find('D').defense.weight, 6.67);
+  assert.equal(find('C').score, find('D').score);
+  assert.equal(find('E').score, find('C').score);
+  assert.ok(find('B').score > find('C').score && find('C').score > find('A').score);
+});

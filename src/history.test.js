@@ -121,6 +121,49 @@ test('la formación compara los ayuntamientos de la guerra por tag, incluidos lo
   assert.equal((await h.query(tag)).members.find(m => m.tag === '#PYP').stars, 8);
 });
 
+test('ordena ataques de distintos rivales por aldea y deja de contar al primer triple', async (t) => {
+  const h = await store(t);
+  const war = sampleWar();
+  const hit = (order, stars, defenderTag = '#PYP') => ({ order, defenderTag, stars });
+  war.clan.members[0].opponentAttacks = 4;
+  war.clan.members[1].opponentAttacks = 2;
+  war.opponent.members = [
+    { tag: '#AAA', attacks: [hit(8, 3), hit(2, 1, '#PYY')] },
+    { tag: '#BBB', attacks: [hit(3, 1), hit(6, 3)] },
+    { tag: '#CCC', attacks: [hit(4, 2), hit(7, 2, '#PYY')] },
+  ];
+  await h.saveSnapshot(input(war));
+  const rows = await h.recentPerformance(tag, 'normal');
+  assert.deepEqual(rows.find(r => r.tag === '#PYP').defense, { attempts: 3, stars: 3 });
+  assert.deepEqual(rows.find(r => r.tag === '#PYY').defense, { attempts: 2, stars: 2 });
+});
+
+test('CWL distingue defensas completas, bases sin atacar y capturas sin orden o incompletas', async (t) => {
+  const h = await store(t);
+  const war = sampleWar();
+  war.opponent.attacks = 2;
+  const first = { order: 2, stars: 2, defenderTag: '#PYP' };
+  const next = { order: 4, stars: 3, defenderTag: '#PYP' };
+  war.opponent.members = [{ tag: '#AAA', attacks: [next] }, { tag: '#BBB', attacks: [first] }];
+  const read = async () => {
+    await h.saveSnapshot({ ...input(war), kind: 'cwl', warTag: '#WAR' });
+    const rows = await h.recentPerformance(tag, 'cwl');
+    return new Map(rows.map(row => [row.tag, row.defense]));
+  };
+  const data = await read();
+  assert.deepEqual(data.get('#PYP'), { attempts: 2, stars: 3 });
+  assert.deepEqual(data.get('#PYY'), { attempts: 0, stars: 0 });
+  next.order = 2;
+  assert.equal((await read()).get('#PYP'), null);
+  delete next.order;
+  assert.equal((await read()).get('#PYP'), null);
+  next.order = 4;
+  war.clan.members[0].opponentAttacks = 3;
+  assert.equal((await read()).get('#PYP'), null);
+  delete war.opponent.attacks;
+  assert.equal((await read()).get('#PYY'), null);
+});
+
 test('normal y CWL suman oportunidades distintas y no incluyen suplentes', async (t) => {
   const h = await store(t),
     war = sampleWar();
