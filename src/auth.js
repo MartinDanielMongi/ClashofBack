@@ -574,7 +574,7 @@ export function createAuth({
   async function reminderAccess(req) {
     const context = await membership(req);
     if (!context.isLeader && context.role !== 'coLeader')
-      throw fail(403, 'Solo el líder y los colíderes pueden consultar los avisos y administrar los teléfonos.');
+      throw fail(403, 'Solo el líder y los colíderes pueden gestionar teléfonos y abrir recordatorios.');
     requireReminders();
     return context;
   }
@@ -587,6 +587,7 @@ export function createAuth({
         ...(await reminderStore.list(clan.tag)),
         canManage: isLeader,
         canManageContacts: true,
+        canOpen: true,
         members: (clan.memberList ?? []).map(({ tag, name }) => ({ tag, name })),
         clan: { tag: clan.tag, name: clan.name },
       });
@@ -599,6 +600,7 @@ export function createAuth({
       requireReminders();
       if (typeof req.body?.enabled !== 'boolean') throw fail(400, 'Indicá si los recordatorios están activos.');
       await reminderStore.setEnabled(clan.tag, req.body.enabled);
+      if (req.body.enabled) await reminderEngine.checkClan(clan.tag, { force: true });
       res.json({ ok: true });
     }),
   );
@@ -625,8 +627,7 @@ export function createAuth({
   router.post(
     '/reminders/:id/open',
     route(async (req, res) => {
-      const { clan } = await admin(req);
-      requireReminders();
+      const { clan } = await reminderAccess(req);
       const id = Number(req.params.id);
       if (!Number.isSafeInteger(id) || id < 1) throw fail(400, 'Recordatorio inválido.');
       res.json(await reminderEngine.link(clan.tag, id));

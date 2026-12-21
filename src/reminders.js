@@ -70,18 +70,33 @@ export function createReminderStore({ history, now = Date.now }) {
       member,
     );
   }
-  async function due(tag) {
+  async function due(tag, { onlyMissing = false } = {}) {
+    const current = new Date(now()).toISOString();
+    // El historial ya actualiza los ataques. En segundo plano solo hace falta preparar avisos nuevos.
+    const missing = onlyMissing ? `AND NOT EXISTS (
+      SELECT 1 FROM war_reminders r
+      WHERE r.war_id=w.id AND r.member_tag=m.tag AND r.status='ready'
+    )` : '';
     return await db.all(
-      "SELECT w.* FROM history_wars w WHERE w.clan_tag=? AND w.state IN ('inWar','preparation') AND w.end_time>? AND w.end_time<=? ORDER BY w.end_time",
+      `SELECT w.id,w.kind,w.war_tag,w.clan_tag,w.opponent_tag,w.end_time,w.round_number
+       FROM history_wars w
+       WHERE w.clan_tag=? AND w.end_time>?
+         AND (w.state='inWar' OR (w.state='preparation' AND w.start_time<=?))
+         AND EXISTS (
+           SELECT 1 FROM history_members m
+           JOIN reminder_contacts c ON c.member_tag=m.tag
+           WHERE m.war_id=w.id AND m.used=0 AND c.clan_tag=w.clan_tag ${missing}
+         )
+       ORDER BY w.end_time`,
       tag,
-      new Date(now()).toISOString(),
-      new Date(now() + 7200000).toISOString(),
+      current,
+      current,
     );
   }
   async function apply(warRow, war) {
     const end = isoTime(war.endTime),
       remaining = end ? new Date(end).getTime() - now() : -1;
-    if (war.state !== 'inWar' || remaining <= 0 || remaining > 7200000) {
+    if (war.state !== 'inWar' || remaining <= 0) {
       await db.run(
         'UPDATE war_reminders SET status=? WHERE war_id=?',
         remaining <= 0 ? 'expired' : 'cancelled',
@@ -115,7 +130,7 @@ export function createReminderStore({ history, now = Date.now }) {
   }
   async function list(tag) {
     await expire();
-    // La vista previa usa el historial en vivo. Solo el motor prepara enlaces en las últimas dos horas.
+    // El historial también permite mostrar a quienes aún no tienen teléfono o aviso preparado.
     const pending = await db.all(
       `SELECT w.id AS warId, w.kind, w.round_number AS round, w.opponent_name AS opponentName,
               w.end_time AS endTime, m.tag AS memberTag, m.name AS memberName,
@@ -226,16 +241,18 @@ export function createReminderEngine({
     });
     return war;
   }
-  async function checkClan(tag, { force = false } = {}) {
+  async function checkClan(tag, { force = false, background = false } = {}) {
     if (pending.has(tag)) return pending.get(tag);
 
     if (!force && now() - (lastChecks.get(tag) ?? 0) < 45000) return;
-    lastChecks.set(tag, now());
     const task = (async () => {
       if (!(await store.settings(tag)).enabled) return;
       await store.expire();
+      const wars = await store.due(tag, { onlyMissing: background });
+      if (background && !wars.length) return;
+      lastChecks.set(tag, now());
       const errors = [];
-      for (const row of await store.due(tag))
+      for (const row of wars)
         try {
           const war = await freshWar(row);
           await store.apply(row, war);
@@ -262,10 +279,9 @@ export function createReminderEngine({
     if (
       war.state !== 'inWar' ||
       remaining <= 0 ||
-      remaining > 7200000 ||
       !analyzeWar(war).notAttacked.some((member) => member.tag === row.member_tag)
     )
-      throw fail(409, 'Este miembro ya atacó o la guerra no está en las últimas dos horas.');
+      throw fail(409, 'Este miembro ya atacó o la guerra no está activa.');
     const contact = await store.contact(tag, row.member_tag);
     if (!contact) throw fail(409, 'El miembro no tiene teléfono guardado.');
     const member = war.clan.members.find((member) => member.tag === row.member_tag);
@@ -289,7 +305,7 @@ export function createReminderEngine({
     if (running) return;
     running = true;
     try {
-      for (const tag of await listClans()) await checkClan(tag).catch(() => {});
+      for (const tag of await listClans()) await checkClan(tag, { background: true }).catch(() => {});
     } finally {
       running = false;
     }

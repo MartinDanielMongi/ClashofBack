@@ -98,21 +98,26 @@ test('normaliza celulares como JobDelivery y rechaza entradas inválidas', () =>
   ])
     assert.equal(normalizeWhatsAppPhone(invalid), '');
 });
-test('no prepara antes del umbral y sí exactamente a dos horas, solo con cero ataques', async (t) => {
-  const f = await fixture(t, { remaining: 7200001 });
-  await f.engine.checkClan(clanTag, { force: true });
+test('abre desde el inicio de la guerra solo con cero ataques y conserva el aviso al pasar las dos horas', async (t) => {
+  const f = await fixture(t, { remaining: 24 * 3600000 });
+  await f.engine.checkClan(clanTag, { background: true });
   const early = await f.store.list(clanTag);
-  assert.equal(early.reminders.length, 0);
-  assert.deepEqual(early.preview.map(row => row.memberTag), ['#PYP']);
-  assert.equal(early.preview[0].id, null);
-  assert.equal(f.requests(), 0);
-  assert.deepEqual((await f.store.list('#GGG')).preview, []);
-  f.clock.value++;
+  assert.deepEqual(early.reminders.map(row => row.memberTag), ['#PYP']);
+  const id = early.reminders[0].id;
+  await f.engine.checkClan(clanTag, { background: true, force: true });
+  assert.equal(f.requests(), 1);
+  const link = await f.engine.link(clanTag, id);
+  assert.equal(f.requests(), 2);
+  assert.match(link.message, /quedan 24 h/);
+  assert.deepEqual((await f.store.list('#GGG')).reminders, []);
+  f.clock.value += 22 * 3600000;
   await f.engine.checkClan(clanTag, { force: true });
   const { reminders: rows, preview } = await f.store.list(clanTag);
   assert.deepEqual(preview, []);
   assert.equal(rows.length, 1);
-  assert.equal(rows[0].memberTag, '#PYP');
+  assert.equal(rows[0].id, id);
+  assert.ok(rows[0].lastOpened);
+  assert.match((await f.engine.link(clanTag, id)).message, /quedan 2 h/);
 });
 test('la vista previa de CWL incluye jugadores sin teléfono y se actualiza con el historial', async (t) => {
   const f = await fixture(t, { kind: 'cwl', remaining: 12 * 3600000 });
@@ -130,13 +135,14 @@ test('la vista previa de CWL incluye jugadores sin teléfono y se actualiza con 
   assert.deepEqual((await f.store.list(clanTag)).preview, []);
 });
 test('CWL identifica al clan como oponente y excluye a quien ya usó su ataque', async (t) => {
-  const f = await fixture(t, { kind: 'cwl', away: true });
+  const f = await fixture(t, { kind: 'cwl', away: true, remaining: 12 * 3600000 });
   await f.engine.checkClan(clanTag, { force: true });
   const rows = (await f.store.list(clanTag)).reminders;
   assert.equal(rows.length, 1);
   assert.equal(rows[0].kind, 'cwl');
   assert.equal(rows[0].round, 3);
   const link = await f.engine.link(clanTag, rows[0].id);
+  assert.match(link.message, /quedan 12 h/);
   assert.match(link.message, /ronda 3 de CWL/);
 });
 test('preparación, guerra terminada, desactivación y ausencia de teléfono no generan enlaces', async (t) => {
@@ -255,14 +261,14 @@ test('el texto usa los minutos reales y codifica caracteres del mensaje', () => 
   assert.match(text, /15 min/);
   assert.match(text, /Pepe & Ana/);
 });
-test('líder y colíder gestionan teléfonos del clan, solo el líder configura y abre los avisos', async (t) => {
+test('líder y colíder gestionan teléfonos y abren avisos durante la guerra, solo el líder los configura', async (t) => {
   const old = process.env.COC_API_TOKEN;
   process.env.COC_API_TOKEN = 'test-auth';
   t.after(() => {
     if (old === undefined) delete process.env.COC_API_TOKEN;
     else process.env.COC_API_TOKEN = old;
   });
-  const f = await fixture(t);
+  const f = await fixture(t, { remaining: 8 * 3600000 });
   let role = 'leader', rosterRole = 'leader';
   const { router, db } = createAuth({
     db: f.history.db,
@@ -323,6 +329,7 @@ test('líder y colíder gestionan teléfonos del clan, solo el líder configura 
   assert.equal(data.status, 200);
   assert.equal(data.body.clan.tag, clanTag);
   assert.equal(data.body.canManage, true);
+  assert.equal(data.body.canOpen, true);
   assert.equal(data.body.contacts.length, 2);
   assert.equal(data.body.reminders.length, 1);
   assert.equal(
@@ -334,11 +341,14 @@ test('líder y colíder gestionan teléfonos del clan, solo el líder configura 
   assert.equal((await call('reminders/' + id + '/open', { method: 'POST', body: {} })).status, 200);
   role = 'coLeader';
   assert.equal((await call('reminders')).status, 403);
+  const open = () => call('reminders/' + id + '/open', { method: 'POST', body: {} });
+  assert.equal((await open()).status, 403);
   rosterRole = 'coLeader';
   const view = await call('reminders?clanTag=%23GGG&includeContacts=true');
   assert.equal(view.status, 200);
   assert.equal(view.body.clan.tag, clanTag);
   assert.equal(view.body.canManage, false);
+  assert.equal(view.body.canOpen, true);
   assert.equal(view.body.canManageContacts, true);
   assert.deepEqual(view.body.contacts, data.body.contacts);
   assert.deepEqual(view.body.members, data.body.members);
@@ -352,13 +362,15 @@ test('líder y colíder gestionan teléfonos del clan, solo el líder configura 
   assert.equal((await save(contact, '1122334455')).status, 200);
   assert.equal((await f.store.contact(clanTag, '#PYY')).phone, '5491122334455');
   assert.equal((await save('reminders/contacts/%23GGG', '1122334455')).status, 400);
-  for (const [method, path] of [
-    ['PUT', 'settings'],
-    ['POST', id + '/open'],
-  ]) {
-    const response = await call('reminders/' + path, { method, body: { enabled: false, role: 'leader' } });
-    assert.equal(response.status, 403, method + ' ' + path);
-  }
+  const opened = await open();
+  assert.equal(opened.status, 200);
+  assert.equal(new URL(opened.body.href).pathname, '/5491112345678');
+  assert.match(opened.body.message, /quedan 8 h/);
+  const settings = await call('reminders/settings', { method: 'PUT', body: { enabled: false, role: 'leader' } });
+  assert.equal(settings.status, 403);
+  await f.store.setEnabled(clanTag, false);
+  assert.equal((await open()).status, 409);
+  await f.store.setEnabled(clanTag, true);
   role = rosterRole = 'member';
   assert.equal((await call('reminders')).status, 403);
   assert.equal((await save(contact, '1122334455')).status, 403);
