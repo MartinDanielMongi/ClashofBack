@@ -1,4 +1,4 @@
-import { isIPv4 } from 'node:net';
+import { supercellDenial } from './supercell-denial.js';
 import { seasonStart } from './prizes.js';
 import { openDatabase } from './database/connection.js';
 import { createReminderStore, createReminderEngine } from './reminders.js';
@@ -56,7 +56,6 @@ app.get('/api/health', async (_, res) => {
     res.status(503).json({ status: 'unavailable' });
   }
 });
-let lastDeniedIp;
 app.get('/api/:kind/:tag', async (req, res) => {
   const { kind, tag } = req.params;
   if (!['clans', 'players'].includes(kind)) return res.status(404).json({ error: 'Recurso inexistente' });
@@ -76,23 +75,12 @@ app.get('/api/:kind/:tag', async (req, res) => {
         'https://api.clashofclans.com/v1/' + kind + '/' + encodeURIComponent(normalized),
         { headers: { Authorization: 'Bearer ' + process.env.COC_API_TOKEN }, signal: AbortSignal.timeout(10000) },
       );
-      if (upstream.status === 403) {
-        const denial = await upstream.json().catch(() => null);
-        if (denial?.reason === 'accessDenied.invalidIp') {
-          // Registrar solo la IP observada por Supercell, nunca la respuesta ni la clave.
-          const ip = denial.message?.match(/\b(?:\d{1,3}\.){3}\d{1,3}\b/)?.[0];
-          if (isIPv4(ip) && ip !== lastDeniedIp) {
-            lastDeniedIp = ip;
-            console.warn('Supercell: IP de salida no autorizada:', ip);
-          }
-          return res.status(403).json({ error: 'Supercell no autorizó la IP de salida del servidor.' });
-        }
-      }
+      if (upstream.status === 403)
+        return res.status(403).json({ error: await supercellDenial(upstream) });
       if (!upstream.ok)
         return res.status(upstream.status).json({
           error:
             {
-              403: 'Acceso denegado: revisá el token y la IP autorizada.',
               404: 'No encontramos ese tag.',
               429: 'Demasiadas consultas. Reintentá en un momento.',
             }[upstream.status] ?? 'No se pudo consultar Clash of Clans.',

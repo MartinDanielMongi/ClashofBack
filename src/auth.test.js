@@ -3,11 +3,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import express from 'express';
 import { createAuth } from './auth.js';
-test('registro, sesiones, identidad y autorización del líder', async () => {
+test('registro, sesiones, identidad y autorización del líder', async (t) => {
   const old = process.env.COC_API_TOKEN;
   process.env.COC_API_TOKEN = 'test-server-token';
   let role = 'leader',
     available = true,
+    denial,
     gameToken = 'valid',
     mailUrl;
   const origin = 'http://127.0.0.1:5173';
@@ -19,6 +20,7 @@ test('registro, sesiones, identidad y autorización del líder', async () => {
     },
     apiFetch: async (url, options) => {
       if (!available) throw Error('offline');
+      if (denial) return Response.json(denial, { status: 403 });
       let body;
       if (url.endsWith('/verifytoken'))
         body = { status: JSON.parse(options.body).token === gameToken ? 'ok' : 'invalid' };
@@ -61,7 +63,23 @@ test('registro, sesiones, identidad y autorización del líder', async () => {
       ).status,
       200,
     );
-    assert.equal((await call('link-player', { tag: '#PPP', token: 'wrong' })).status, 403);
+    const warn = t.mock.method(console, 'warn', () => {});
+    denial = { reason: 'accessDenied.invalidIp', message: 'IP 192.0.2.15, private detail' };
+    const denied = await call('link-player', { tag: '#PPP', token: 'valid' });
+    assert.equal(denied.status, 503);
+    assert.match(denied.body.error, /IP de salida del servidor/);
+    assert.doesNotMatch(denied.body.error, /192\.0\.2\.15|private detail/);
+    assert.deepEqual(warn.mock.calls[0].arguments, ['Supercell: IP de salida no autorizada:', '192.0.2.15']);
+    denial = { reason: 'accessDenied' };
+    const deniedKey = await call('link-player', { tag: '#PPP', token: 'valid' });
+    assert.equal(deniedKey.status, 503);
+    assert.match(deniedKey.body.error, /clave del servidor/);
+    assert.equal((await db.one('SELECT player FROM users')).player, null);
+    warn.mock.restore();
+    denial = undefined;
+    const wrongToken = await call('link-player', { tag: '#PPP', token: 'wrong' });
+    assert.equal(wrongToken.status, 403);
+    assert.match(wrongToken.body.error, /token del jugador/);
     role = null;
     const linked = await call('link-player', { tag: '#PPP', token: 'valid', role: 'leader', clan: '#QQQ' });
     assert.equal(linked.status, 200);

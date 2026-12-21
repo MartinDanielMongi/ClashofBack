@@ -9,6 +9,10 @@ export function isoTime(value) {
   const date = new Date(normalized);
   return Number.isFinite(date.getTime()) ? date.toISOString() : null;
 }
+function warTownHall(member) {
+  const level = member.townhallLevel ?? member.townHallLevel;
+  return Number.isInteger(level) && level > 0 ? level : null;
+}
 function resultOf(war) {
   if (war.state !== 'warEnded') return null;
   if (['win', 'lose', 'tie'].includes(war.result)) return war.result;
@@ -323,6 +327,34 @@ export function createHistoryStore({ db }) {
       memberTag,
     );
   }
+  async function recentPerformance(clanTag, kind) {
+    const q = where(clanTag, { kind });
+    // La captura conserva los niveles de ambos equipos en la fecha de la guerra.
+    const wars = await db.all(
+      `SELECT w.id, w.attack_limit, w.payload FROM history_wars w
+       WHERE ${q.sql} AND w.coverage='final' AND w.state='warEnded'
+       ORDER BY w.end_time DESC, w.id DESC LIMIT 10`,
+      ...q.params,
+    );
+    return wars.flatMap(({ id, attack_limit, payload }) => {
+      const { clan, opponent } = JSON.parse(payload);
+      const defenders = new Map((opponent?.members ?? []).map(m => [m.tag, warTownHall(m)]));
+      return clan.members.map(member => {
+        const townHall = warTownHall(member);
+        const attacks = member.attacks ?? [];
+        return {
+          warId: id, tag: member.tag, opportunities: attack_limit, attacks: attacks.length,
+          stars: attacks.reduce((total, attack) => total + attack.stars, 0),
+          destruction: attacks.reduce((total, attack) => total + attack.destructionPercentage, 0),
+          triples: attacks.filter(attack => attack.stars === 3).length,
+          targets: attacks.map(({ defenderTag, stars }) => {
+            const target = defenders.get(defenderTag);
+            return { stars, difference: townHall && target ? target - townHall : null };
+          }),
+        };
+      });
+    });
+  }
   async function pendingCwl(clanTag) {
     return (
       await db.all(
@@ -341,6 +373,7 @@ export function createHistoryStore({ db }) {
     query,
     detail,
     timeline,
+    recentPerformance,
     pendingCwl,
     tracked: async () =>
       (await db.all('SELECT clan_tag FROM tracked_clans ORDER BY created_at')).map((row) => row.clan_tag),

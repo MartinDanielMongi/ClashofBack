@@ -1,5 +1,5 @@
 // El índice mide desarrollo y experiencia. No usa el rango de trofeos ni el registro privado.
-const sizes = [5, 10, 15, 20, 25, 30, 35, 40, 45, 50];
+export const sizes = [5, 10, 15, 20, 25, 30, 35, 40, 45, 50];
 const model = {
   weights: { townHall: 40, heroes: 30, units: 15, spells: 5, warStars: 10 },
   townHallCap: 19,
@@ -9,7 +9,7 @@ const model = {
 const validTag = /^#[0289PYLQGRJCUV]{3,15}$/;
 const fail = (status, message) => Object.assign(new Error(message), { status });
 const incomplete = () =>
-  fail(503, 'Faltan datos de jugadores. Volvé a intentar para comparar los dos clanes completos.');
+  fail(503, 'Faltan datos de jugadores. Volvé a intentar para evaluar a todos los miembros.');
 const round = (value) => Math.round(value * 10) / 10;
 const mean = (values) => values.reduce((a, b) => a + b, 0) / values.length;
 
@@ -95,10 +95,10 @@ function validateRoster(clan) {
     members.some((m) => !validTag.test(m.tag))
   )
     throw incomplete();
-  if (members.length < sizes[0]) throw fail(422, clan.name + ' necesita al menos 5 miembros para comparar.');
+  if (members.length < sizes[0]) throw fail(422, clan.name + ' necesita al menos 5 miembros para formar un equipo.');
 }
 
-export function createComparison(read) {
+export function createRosterReader(read) {
   const cache = new Map();
   let active = 0;
   async function stats(tag, clanTag, current) {
@@ -112,25 +112,23 @@ export function createComparison(read) {
       throw incomplete();
     }
     if (profile?.tag !== tag || profile.clan?.tag !== clanTag)
-      throw fail(409, 'Cambió la lista de miembros. Actualizá la búsqueda y volvé a comparar.');
-    const stats = playerStats(profile);
+      throw fail(409, 'Cambió la lista de miembros. Actualizá el panel y volvé a intentar.');
+    const stats = {
+      ...playerStats(profile),
+      warPreference: ['in', 'out'].includes(profile.warPreference) ? profile.warPreference : null,
+    };
     cache.delete(tag);
     if (cache.size >= 500) cache.delete(cache.keys().next().value);
     cache.set(tag, { clanTag, stats, until: Date.now() + 300000 });
     return stats;
   }
 
-  return async function compare({ clan, profile }, rivalTag, signal) {
-    if (rivalTag === clan.tag) throw fail(400, 'Buscá un clan distinto al tuyo.');
-    if (!validTag.test(rivalTag)) throw fail(400, 'Tag de clan inválido.');
-    validateRoster(clan);
-    if (active >= 2) throw fail(429, 'Hay otras comparaciones en curso. Reintentá en unos segundos.');
+  return async function readRosters(sides, profile, signal) {
+    for (const side of sides) validateRoster(side);
+    if (active >= 2) throw fail(429, 'Hay otros análisis en curso. Reintentá en unos segundos.');
     active++;
     try {
-      const opponent = await read('clans/' + encodeURIComponent(rivalTag));
-      if (opponent?.tag !== rivalTag) throw incomplete();
-      validateRoster(opponent);
-      const jobs = [clan, opponent].flatMap((side) =>
+      const jobs = sides.flatMap((side) =>
         side.memberList.map(({ tag, name }) => ({ tag, name, clanTag: side.tag })),
       );
       if (new Set(jobs.map((job) => job.tag)).size !== jobs.length) throw incomplete();
@@ -152,18 +150,30 @@ export function createComparison(read) {
       }
       await Promise.all(Array.from({ length: 4 }, worker));
       if (failure) throw failure;
-      const availableSizes = sizes.filter(
-        (n) => n <= Math.min(clan.memberList.length, opponent.memberList.length),
-      );
-      const size = Math.min(15, availableSizes.at(-1));
-      const home = team(clan, jobs.slice(0, clan.memberList.length), size);
-      const away = team(opponent, jobs.slice(clan.memberList.length), size);
-      const margin = round(Math.abs(home.average.score - away.average.score));
-      const favorite =
-        margin < model.closeMargin ? null : home.average.score > away.average.score ? home.tag : away.tag;
-      return { home, away, model, margin, favorite, size, sizes: availableSizes };
+      return jobs;
     } finally {
       active--;
     }
+  };
+}
+
+export function createComparison(read, readRosters = createRosterReader(read)) {
+  return async function compare({ clan, profile }, rivalTag, signal) {
+    if (rivalTag === clan.tag) throw fail(400, 'Buscá un clan distinto al tuyo.');
+    if (!validTag.test(rivalTag)) throw fail(400, 'Tag de clan inválido.');
+    validateRoster(clan);
+    const opponent = await read('clans/' + encodeURIComponent(rivalTag));
+    if (opponent?.tag !== rivalTag) throw incomplete();
+    const jobs = await readRosters([clan, opponent], profile, signal);
+    const availableSizes = sizes.filter(
+      (n) => n <= Math.min(clan.memberList.length, opponent.memberList.length),
+    );
+    const size = Math.min(15, availableSizes.at(-1));
+    const home = team(clan, jobs.slice(0, clan.memberList.length), size);
+    const away = team(opponent, jobs.slice(clan.memberList.length), size);
+    const margin = round(Math.abs(home.average.score - away.average.score));
+    const favorite =
+      margin < model.closeMargin ? null : home.average.score > away.average.score ? home.tag : away.tag;
+    return { home, away, model, margin, favorite, size, sizes: availableSizes };
   };
 }

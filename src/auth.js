@@ -1,5 +1,6 @@
 import { feederRosters } from './feeders.js';
-import { createComparison } from './comparison.js';
+import { createComparison, createRosterReader } from './comparison.js';
+import { recommendFormation } from './formation.js';
 import { createCommunity, invalid } from './community.js';
 import { createVillage } from './village.js';
 import { historyFilters } from './history.js';
@@ -9,6 +10,7 @@ import { randomBytes, scrypt as derive, timingSafeEqual, createHash } from 'node
 import { promisify } from 'node:util';
 import { rateLimit } from 'express-rate-limit';
 import { createMailer } from './mail.js';
+import { supercellDenial } from './supercell-denial.js';
 
 const scrypt = promisify(derive);
 const hash = (value) => createHash('sha256').update(value).digest('hex');
@@ -172,12 +174,13 @@ export function createAuth({
       throw fail(503, 'No se pudo verificar con Supercell. Reintentá más tarde.');
     }
     if (response.status === 429) throw fail(429, 'Supercell limitó las consultas. Esperá un minuto y reintentá.');
+    if (response.status === 403) throw fail(503, await supercellDenial(response));
     if (!response.ok)
       throw fail(
         response.status === 404 ? 404 : 503,
         response.status === 404
           ? 'Jugador o clan no encontrado.'
-          : 'Supercell no permitió la verificación. Revisá la conexión, el token del servidor y la IP.',
+          : 'No se pudo completar la consulta a Supercell. Reintentá más tarde.',
       );
     return response.json();
   }
@@ -228,7 +231,28 @@ export function createAuth({
     return context;
   }
 
-  const compare = createComparison(coc);
+  const readRosters = createRosterReader(coc);
+  const compare = createComparison(coc, readRosters);
+  router.get(
+    '/formation/:tag',
+    rateLimit({
+      windowMs: 60000,
+      limit: 12,
+      legacyHeaders: false,
+      message: { error: 'Esperá un minuto antes de volver a calcular la formación.' },
+    }),
+    route(async (req, res) => {
+      const controller = new AbortController();
+      res.once('close', () => controller.abort());
+      const { clan, profile, role } = await membership(req);
+      if (clan.tag !== req.params.tag || !['leader', 'coLeader'].includes(role))
+        throw fail(403, 'Solo el líder y los colíderes de este clan pueden ver la formación.');
+      const { kind } = historyFilters({ kind: req.query.kind });
+      const roster = await readRosters([clan], profile, controller.signal);
+      const rows = await historyStore.recentPerformance(clan.tag, kind);
+      res.json(recommendFormation(roster, rows));
+    }),
+  );
   router.get(
     '/compare/:tag',
     rateLimit({
@@ -502,19 +526,20 @@ export function createAuth({
 
   router.use('/tools/:tag', async (req, res, next) => {
     const { user, clan, isLeader, role } = await membership(req);
-    const canDraw = isLeader || role === 'coLeader';
+    const isLeaderOrCoLeader = isLeader || role === 'coLeader';
     if (clan.tag !== req.params.tag) invalid('Cambiaste de clan. Actualizá el panel.', 409);
     const { path, method } = req;
     // Compatibilidad con pestañas abiertas antes de separar las rutas personales.
     if (path === '/village' || path.startsWith('/village/'))
       return villageTools(req, res, next, user, path.slice('/village'.length) || '/');
     const drawing = method === 'POST' && path === '/draws';
+    const addingBase = method === 'POST' && path === '/bases';
     const configureFeeders = method === 'PUT' && path === '/feeders';
-    if (method !== 'GET' && !(drawing ? canDraw : isLeader))
-      throw fail(
-        403,
-        drawing ? 'Solo el líder y los colíderes pueden sortear.' : 'Solo el líder puede realizar esta acción.',
-      );
+    if (method !== 'GET' && !isLeader) {
+      if (!drawing && !addingBase) throw fail(403, 'Solo el líder puede realizar esta acción.');
+      if (!isLeaderOrCoLeader)
+        throw fail(403, 'Solo el líder y los colíderes pueden ' + (drawing ? 'sortear.' : 'agregar bases.'));
+    }
     const input = req.body ?? {},
       id = Number(path.split('/').at(-1));
     const ranking = await community.ranking(clan);
@@ -526,12 +551,17 @@ export function createAuth({
     const feeders = boards
       ? await feederRosters(db, clan.tag, coc, configureFeeders ? input.tags : undefined)
       : undefined;
-    if (method === 'POST' && path === '/bases') await community.saveBase(clan.tag, input);
+    if (addingBase) await community.saveBase(clan.tag, input);
     else if (method === 'DELETE' && /^\/bases\/\d+$/.test(path)) await community.removeBase(clan.tag, id);
     else if (drawing) await community.draw(clan.tag, ranking, input, boards);
     else if (method === 'PUT' && /^\/draws\/\d+$/.test(path)) await community.delivered(clan.tag, id);
     else if (!configureFeeders && (method !== 'GET' || path !== '/')) return next();
-    res.json({ ranking, boards, isLeader, canDraw, feeders, ...(await community.list(clan.tag)) });
+    res.json({
+      ranking, boards, isLeader, feeders,
+      canDraw: isLeaderOrCoLeader,
+      canAddBase: isLeaderOrCoLeader,
+      ...(await community.list(clan.tag)),
+    });
   });
 
   async function refreshRoster(tag) {

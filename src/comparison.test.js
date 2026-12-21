@@ -150,6 +150,58 @@ test('detiene la cola ante límites de Supercell', async () => {
   assert.ok(calls <= 4);
 });
 
+test('la formación requiere liderazgo vigente en ambos perfiles y nunca usa el clan enviado como autorización', async (t) => {
+  const { mine, other, context, read } = league(6);
+  const user = { id: 1, player: context.profile.tag, verified: 1, clan: mine.tag };
+  const old = process.env.COC_API_TOKEN;
+  process.env.COC_API_TOKEN = 'test';
+  let queries = 0;
+  const { router } = createAuth({
+    db: { one: async () => user, run: async () => ({ affectedRows: 1 }) },
+    apiFetch: async (url) => ({ ok: true, json: () => read(url.split('/v1/')[1]) }),
+    historyStore: {
+      async recentPerformance(tag, kind) {
+        queries++;
+        assert.equal(tag, mine.tag);
+        assert.equal(kind, 'cwl');
+        return [];
+      },
+    },
+  });
+  const app = express();
+  app.use('/api/auth', router);
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => {
+    server.close();
+    if (old === undefined) delete process.env.COC_API_TOKEN;
+    else process.env.COC_API_TOKEN = old;
+  });
+  const url = 'http://127.0.0.1:' + server.address().port + '/api/auth/formation/';
+  const call = (tag = mine.tag, kind = 'cwl') =>
+    fetch(url + encodeURIComponent(tag) + '?kind=' + kind, { headers: { Cookie: 'cc_session=test' } });
+  assert.equal((await fetch(url + encodeURIComponent(mine.tag))).status, 401);
+  assert.equal((await call()).status, 403);
+  context.profile.role = 'coLeader';
+  assert.equal((await call()).status, 403);
+  mine.memberList[0].role = 'coLeader';
+  assert.equal((await call(other.tag)).status, 403);
+  assert.equal((await call(mine.tag, 'bad')).status, 400);
+  assert.equal(queries, 0);
+  context.profile.warPreference = 'out';
+  const res = await call();
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.deepEqual(body.sizes, [5]);
+  assert.equal(body.players.length, 6);
+  assert.equal(body.players.find(m => m.tag === user.player).warPreference, 'out');
+  context.profile.role = mine.memberList[0].role = 'leader';
+  assert.equal((await call()).status, 200);
+  context.profile.role = mine.memberList[0].role = 'admin';
+  assert.equal((await call()).status, 403);
+  assert.equal(queries, 2);
+});
+
 test('el Explorador comprueba la membresía vigente y acepta miembros sin privilegios', async (t) => {
   const { mine, other, read, context } = league();
   const user = { id: 1, player: context.profile.tag, verified: 1, clan: other.tag };

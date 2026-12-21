@@ -95,6 +95,7 @@ test('cada aldea gestiona sus propias alertas y solo el líder administra el cla
     url: 'https://link.clashofclans.com/en?action=OpenLayout&id=TH14%3AHV%3A123',
   });
   assert.equal(added.status, 200);
+  assert.equal(added.body.canAddBase, true);
   const base = added.body.bases[0];
   const prize = await call(1, path + '/draws', 'POST', {
     title: 'Pase',
@@ -104,6 +105,7 @@ test('cada aldea gestiona sus propias alertas y solo el líder administra el cla
   assert.equal(prize.status, 200);
   const read = await call(2, path);
   assert.equal(read.body.isLeader, false);
+  assert.equal(read.body.canAddBase, false);
   assert.equal(read.body.bases[0].id, base.id);
   assert.equal(read.body.draws.length, 1);
   for (const [method, route] of [
@@ -126,13 +128,28 @@ test('cada aldea gestiona sus propias alertas y solo el líder administra el cla
     assert.equal(response.status, 403, method + ' ' + route);
   }
   const coRequest = { title: 'Colíder', minimum: 0, tags: members.map((m) => m.tag) };
+  const coBase = {
+    title: 'Anillo',
+    kind: 'Guerra',
+    th: 15,
+    url: 'https://link.clashofclans.com/en?action=OpenLayout&id=TH15%3AHV%3A456',
+  };
   assert.equal((await call(2, path + '/feeders', 'PUT', { tags: [] })).status, 403);
   roster = [members[0], { ...members[1], role: 'coLeader' }];
+  assert.equal((await call(2, path + '/bases', 'POST', coBase)).status, 403);
   assert.equal((await call(2, path + '/draws', 'POST', coRequest)).status, 403);
   members[1].role = 'coLeader';
   const coAccess = await call(2, path + '?prizes=1');
   assert.equal(coAccess.body.canDraw, true);
+  assert.equal(coAccess.body.canAddBase, true);
   assert.equal(coAccess.body.isLeader, false);
+  const saved = await call(2, path + '/bases', 'POST', coBase);
+  assert.equal(saved.status, 200);
+  assert.equal(saved.body.canAddBase, true);
+  const shared = (await call(1, path)).body.bases.find((item) => item.title === coBase.title);
+  assert.ok(shared);
+  assert.equal((await call(2, path + '/bases/' + shared.id, 'DELETE')).status, 403);
+  assert.equal((await call(1, path + '/bases/' + shared.id, 'DELETE')).status, 200);
   assert.equal((await call(2, path + '/draws', 'POST', coRequest)).status, 200);
   assert.equal((await call(2, path + '/draws/' + prize.body.draws[0].id, 'PUT', {})).status, 403);
   assert.equal((await call(2, path + '/feeders', 'PUT', { tags: [] })).status, 403);
@@ -140,6 +157,7 @@ test('cada aldea gestiona sus propias alertas y solo el líder administra el cla
   assert.equal((await call(2, 'clan')).status, 403);
   assert.equal((await call(1, path + '/feeders', 'PUT', { tags: ['#QQQ'] })).status, 400);
   members[1].role = 'member';
+  assert.equal((await call(2, path + '/bases', 'POST', coBase)).status, 403);
   assert.equal((await call(2, path + '/draws', 'POST', { ...coRequest, title: 'Sin rol' })).status, 403);
   roster = members.slice(0, 1);
   assert.equal((await call(2, path)).status, 403);

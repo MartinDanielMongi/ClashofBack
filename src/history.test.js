@@ -79,6 +79,48 @@ test('una guerra repetida actualiza su captura sin duplicar guerras, miembros ni
   assert.equal(result.members.find((m) => m.tag === '#PYP').attacks, 1);
   assert.equal((await h.db.one('SELECT COUNT(*) n FROM history_attacks')).n, 1);
 });
+test('la formación usa las 10 últimas guerras completas del tipo elegido y conserva a quien no atacó', async (t) => {
+  const h = await store(t);
+  for (let day = 10; day <= 20; day++) {
+    await h.saveSnapshot(input(sampleWar({ endTime: '202612' + day + 'T120000.000Z', attacks: day !== 10 })));
+  }
+  await h.saveSnapshot(summary(sampleWar({ endTime: '20261221T120000.000Z' })));
+  await h.saveSnapshot(input(sampleWar({ state: 'inWar', endTime: '20261222T120000.000Z' })));
+  await h.saveSnapshot({ ...input(sampleWar()), kind: 'cwl', warTag: '#WAR' });
+  const normal = await h.recentPerformance(tag, 'normal');
+  assert.equal(normal.length, 20);
+  assert.equal(normal.filter(r => r.stars === 3 && r.destruction === 100 && r.triples === 1).length, 10);
+  assert.ok(normal.filter(r => r.tag === '#PYY').every(r => r.attacks === 0 && r.opportunities === 2));
+  const cwl = await h.recentPerformance(tag, 'cwl');
+  assert.equal(cwl.length, 2);
+  assert.equal(cwl[0].opportunities, 1);
+  assert.equal((await h.recentPerformance(tag, 'all')).length, 20);
+  assert.deepEqual(await h.recentPerformance('#QQQ', 'all'), []);
+});
+
+test('la formación compara los ayuntamientos de la guerra por tag, incluidos los de CWL', async (t) => {
+  const h = await store(t);
+  const war = sampleWar();
+  const attacker = war.clan.members[0];
+  war.opponent.members[0].townhallLevel = 17;
+  war.opponent.members.unshift({ tag: '#QYY', townHallLevel: 14 });
+  attacker.attacks.push({ ...attacker.attacks[0], order: 2, defenderTag: '#QYY', stars: 2, destructionPercentage: 75 });
+  war.clan.attacks = 2;
+  await h.saveSnapshot(input(war));
+  const cwl = sampleWar();
+  cwl.clan.members[0].townhallLevel = 17;
+  cwl.opponent.members[0].townhallLevel = 16;
+  await h.saveSnapshot({ ...input(cwl), kind: 'cwl', warTag: '#WAR' });
+  const normal = await h.recentPerformance(tag, 'normal');
+  assert.deepEqual(normal.find(r => r.tag === '#PYP').targets, [
+    { stars: 3, difference: 1 }, { stars: 2, difference: -2 },
+  ]);
+  assert.deepEqual(normal.find(r => r.tag === '#PYY').targets, []);
+  const league = await h.recentPerformance(tag, 'cwl');
+  assert.deepEqual(league.find(r => r.tag === '#PYP').targets, [{ stars: 3, difference: -1 }]);
+  assert.equal((await h.query(tag)).members.find(m => m.tag === '#PYP').stars, 8);
+});
+
 test('normal y CWL suman oportunidades distintas y no incluyen suplentes', async (t) => {
   const h = await store(t),
     war = sampleWar();
