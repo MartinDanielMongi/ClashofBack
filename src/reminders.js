@@ -115,16 +115,27 @@ export function createReminderStore({ history, now = Date.now }) {
   }
   async function list(tag) {
     await expire();
+    // La vista previa usa el historial en vivo. Solo el motor prepara enlaces en las últimas dos horas.
+    const pending = await db.all(
+      `SELECT w.id AS warId, w.kind, w.round_number AS round, w.opponent_name AS opponentName,
+              w.end_time AS endTime, m.tag AS memberTag, m.name AS memberName,
+              r.id, r.last_opened AS lastOpened, r.clan_name AS clanName
+       FROM history_wars w JOIN history_members m ON m.war_id=w.id
+       LEFT JOIN reminder_contacts c ON c.clan_tag=w.clan_tag AND c.member_tag=m.tag
+       LEFT JOIN war_reminders r ON r.war_id=w.id AND r.member_tag=c.member_tag AND r.status='ready'
+       WHERE w.clan_tag=? AND w.state='inWar' AND w.end_time>? AND m.used=0
+       ORDER BY w.end_time,m.name`,
+      tag,
+      new Date(now()).toISOString(),
+    );
     return {
       settings: await settings(tag),
       contacts: await db.all(
         'SELECT member_tag AS tag,phone FROM reminder_contacts WHERE clan_tag=? ORDER BY member_tag',
         tag,
       ),
-      reminders: await db.all(
-        "SELECT r.id,r.member_tag AS memberTag,r.member_name AS memberName,r.clan_name AS clanName,r.end_time AS endTime,r.last_opened AS lastOpened,w.kind,w.round_number AS round,w.opponent_name AS opponentName FROM war_reminders r JOIN history_wars w ON w.id=r.war_id JOIN reminder_contacts c ON c.clan_tag=r.clan_tag AND c.member_tag=r.member_tag WHERE r.clan_tag=? AND r.status='ready' ORDER BY r.end_time,r.member_name",
-        tag,
-      ),
+      reminders: pending.filter(row => row.id != null),
+      preview: pending.filter(row => row.id == null),
     };
   }
   async function job(tag, id) {

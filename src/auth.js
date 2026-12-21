@@ -571,15 +571,23 @@ export function createAuth({
   function requireReminders() {
     if (!reminderStore || !reminderEngine) throw fail(503, 'Los recordatorios no están disponibles.');
   }
+  async function reminderAccess(req) {
+    const context = await membership(req);
+    if (!context.isLeader && context.role !== 'coLeader')
+      throw fail(403, 'Solo el líder y los colíderes pueden consultar los avisos y administrar los teléfonos.');
+    requireReminders();
+    return context;
+  }
   router.get(
     '/reminders',
     route(async (req, res) => {
-      const { clan } = await admin(req);
-      requireReminders();
+      const { clan, isLeader } = await reminderAccess(req);
       await reminderEngine.checkClan(clan.tag);
       res.json({
         ...(await reminderStore.list(clan.tag)),
-        members: (clan.memberList ?? []).map((member) => ({ tag: member.tag, name: member.name })),
+        canManage: isLeader,
+        canManageContacts: true,
+        members: (clan.memberList ?? []).map(({ tag, name }) => ({ tag, name })),
         clan: { tag: clan.tag, name: clan.name },
       });
     }),
@@ -597,8 +605,7 @@ export function createAuth({
   router.put(
     '/reminders/contacts/:tag',
     route(async (req, res) => {
-      const { clan } = await admin(req);
-      requireReminders();
+      const { clan } = await reminderAccess(req);
       const tag = req.params.tag.toUpperCase();
       if (!clan.memberList?.some((member) => member.tag === tag))
         throw fail(400, 'El jugador no pertenece al clan.');
@@ -610,8 +617,7 @@ export function createAuth({
   router.delete(
     '/reminders/contacts/:tag',
     route(async (req, res) => {
-      const { clan } = await admin(req);
-      requireReminders();
+      const { clan } = await reminderAccess(req);
       await reminderStore.removeContact(clan.tag, req.params.tag.toUpperCase());
       res.json({ ok: true });
     }),

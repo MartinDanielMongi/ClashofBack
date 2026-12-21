@@ -101,12 +101,33 @@ test('normaliza celulares como JobDelivery y rechaza entradas inválidas', () =>
 test('no prepara antes del umbral y sí exactamente a dos horas, solo con cero ataques', async (t) => {
   const f = await fixture(t, { remaining: 7200001 });
   await f.engine.checkClan(clanTag, { force: true });
-  assert.equal((await f.store.list(clanTag)).reminders.length, 0);
+  const early = await f.store.list(clanTag);
+  assert.equal(early.reminders.length, 0);
+  assert.deepEqual(early.preview.map(row => row.memberTag), ['#PYP']);
+  assert.equal(early.preview[0].id, null);
+  assert.equal(f.requests(), 0);
+  assert.deepEqual((await f.store.list('#GGG')).preview, []);
   f.clock.value++;
   await f.engine.checkClan(clanTag, { force: true });
-  const rows = (await f.store.list(clanTag)).reminders;
+  const { reminders: rows, preview } = await f.store.list(clanTag);
+  assert.deepEqual(preview, []);
   assert.equal(rows.length, 1);
   assert.equal(rows[0].memberTag, '#PYP');
+});
+test('la vista previa de CWL incluye jugadores sin teléfono y se actualiza con el historial', async (t) => {
+  const f = await fixture(t, { kind: 'cwl', remaining: 12 * 3600000 });
+  await f.store.removeContact(clanTag, '#PYP');
+  const { preview } = await f.store.list(clanTag);
+  assert.equal(preview.length, 1);
+  assert.equal(preview[0].kind, 'cwl');
+  assert.equal(preview[0].round, 3);
+  assert.equal(preview[0].memberTag, '#PYP');
+  f.war.clan.members[0].attacks = [
+    { order: 2, attackerTag: '#PYP', defenderTag: '#QQY', stars: 3, destructionPercentage: 100 },
+  ];
+  f.war.clan.attacks = 2;
+  await f.history.saveSnapshot({ clanTag, kind: 'cwl', warTag: '#CWLP', war: f.war, round: 3 });
+  assert.deepEqual((await f.store.list(clanTag)).preview, []);
 });
 test('CWL identifica al clan como oponente y excluye a quien ya usó su ataque', async (t) => {
   const f = await fixture(t, { kind: 'cwl', away: true });
@@ -234,7 +255,7 @@ test('el texto usa los minutos reales y codifica caracteres del mensaje', () => 
   assert.match(text, /15 min/);
   assert.match(text, /Pepe & Ana/);
 });
-test('la API protege los teléfonos y los enlaces con liderazgo actual y clan', async (t) => {
+test('líder y colíder gestionan teléfonos del clan, solo el líder configura y abre los avisos', async (t) => {
   const old = process.env.COC_API_TOKEN;
   process.env.COC_API_TOKEN = 'test-auth';
   t.after(() => {
@@ -242,7 +263,7 @@ test('la API protege los teléfonos y los enlaces con liderazgo actual y clan', 
     else process.env.COC_API_TOKEN = old;
   });
   const f = await fixture(t);
-  let leader = true;
+  let role = 'leader', rosterRole = 'leader';
   const { router, db } = createAuth({
     db: f.history.db,
     reminderStore: f.store,
@@ -252,11 +273,11 @@ test('la API protege los teléfonos y los enlaces con liderazgo actual y clan', 
       ok: true,
       json: async () =>
         url.includes('/players/')
-          ? { tag: '#PYP', role: leader ? 'leader' : 'member', clan: { tag: clanTag } }
+          ? { tag: '#PYP', role, clan: { tag: clanTag } }
           : {
               tag: clanTag,
               memberList: [
-                { tag: '#PYP', name: 'Líder', role: 'leader' },
+                { tag: '#PYP', name: 'Líder', role: rosterRole },
                 { tag: '#PYY', name: 'Otro' },
               ],
             },
@@ -301,6 +322,8 @@ test('la API protege los teléfonos y los enlaces con liderazgo actual y clan', 
   const data = await call('reminders?clanTag=%23GGG');
   assert.equal(data.status, 200);
   assert.equal(data.body.clan.tag, clanTag);
+  assert.equal(data.body.canManage, true);
+  assert.equal(data.body.contacts.length, 2);
   assert.equal(data.body.reminders.length, 1);
   assert.equal(
     (await call('reminders/contacts/%23GGG', { method: 'PUT', body: { phone: '1112345678' } })).status,
@@ -309,7 +332,36 @@ test('la API protege los teléfonos y los enlaces con liderazgo actual y clan', 
   assert.equal((await call('reminders/settings', { method: 'PUT', body: { enabled: 'yes' } })).status, 400);
   const id = data.body.reminders[0].id;
   assert.equal((await call('reminders/' + id + '/open', { method: 'POST', body: {} })).status, 200);
-  leader = false;
+  role = 'coLeader';
   assert.equal((await call('reminders')).status, 403);
+  rosterRole = 'coLeader';
+  const view = await call('reminders?clanTag=%23GGG&includeContacts=true');
+  assert.equal(view.status, 200);
+  assert.equal(view.body.clan.tag, clanTag);
+  assert.equal(view.body.canManage, false);
+  assert.equal(view.body.canManageContacts, true);
+  assert.deepEqual(view.body.contacts, data.body.contacts);
+  assert.deepEqual(view.body.members, data.body.members);
+  assert.equal(view.body.reminders[0].memberTag, '#PYP');
+  assert.ok(view.body.reminders[0].lastOpened);
+  const contact = 'reminders/contacts/%23PYY';
+  const save = (path, phone) => call(path, { method: 'PUT', body: { phone } });
+  assert.equal((await call(contact, { method: 'DELETE' })).status, 200);
+  assert.equal((await call('reminders')).body.contacts.length, 1);
+  assert.equal((await save(contact, '1198765432')).status, 200);
+  assert.equal((await save(contact, '1122334455')).status, 200);
+  assert.equal((await f.store.contact(clanTag, '#PYY')).phone, '5491122334455');
+  assert.equal((await save('reminders/contacts/%23GGG', '1122334455')).status, 400);
+  for (const [method, path] of [
+    ['PUT', 'settings'],
+    ['POST', id + '/open'],
+  ]) {
+    const response = await call('reminders/' + path, { method, body: { enabled: false, role: 'leader' } });
+    assert.equal(response.status, 403, method + ' ' + path);
+  }
+  role = rosterRole = 'member';
+  assert.equal((await call('reminders')).status, 403);
+  assert.equal((await save(contact, '1122334455')).status, 403);
+  assert.equal((await call(contact, { method: 'DELETE' })).status, 403);
   assert.equal((await call('reminders/' + id + '/open', { method: 'POST', body: {} })).status, 403);
 });
