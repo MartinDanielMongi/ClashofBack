@@ -83,6 +83,7 @@ function fixtures() {
     duration: null,
   });
   add('reminder_settings', { clan_tag: clan, enabled: 1, last_checked: null, last_error: null });
+  add('reminder_templates', { clan_tag: clan, message_text: '¡Vamos {jugador}! 💪' });
   add('reminder_contacts', { clan_tag: clan, member_tag: tag, phone: '5491100000000', updated_at: now });
   add('war_reminders', {
     id: 33,
@@ -99,7 +100,7 @@ function fixtures() {
   return source;
 }
 
-test('copia de las 18 tablas, rollback ante fallo, claves y bloqueo de una segunda importación', async (t) => {
+test('copia de tablas, rollback ante fallo, claves y bloqueo de una segunda importación', async (t) => {
   const db = await testDatabase();
   t.after(() => db.close());
   const data = fixtures();
@@ -115,7 +116,8 @@ test('copia de las 18 tablas, rollback ante fallo, claves y bloqueo de una segun
   await assert.rejects(
     db.transaction(async (tx) => {
       const counts = await transfer(tx, data, 'test');
-      assert.equal(Object.values(counts).filter((n) => n === 1).length, 18);
+      assert.equal(Object.values(counts).filter((n) => n === 1).length, 19);
+      assert.equal((await tx.one('SELECT message_text FROM reminder_templates')).message_text, '¡Vamos {jugador}! 💪');
       assert.equal(await transfer(tx, data, 'test'), undefined);
       await assert.rejects(transfer(tx, data, 'other'), /Destino con datos/);
       assert.equal((await tx.one('SELECT note FROM settings')).note, '🏆 Nota con acentos');

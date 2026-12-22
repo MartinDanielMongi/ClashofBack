@@ -28,6 +28,9 @@ function readSQLite(dir) {
   // Las versiones SQLite todavía no guardaban cierres de donaciones.
   if (!rows.has('donation_seasons')) rows.set('donation_seasons', []);
   if (!rows.has('prize_feeders')) rows.set('prize_feeders', []);
+  if (!rows.has('reminder_templates')) rows.set('reminder_templates', []);
+  for (const table of ['discord_channels', 'discord_members', 'discord_alerts'])
+    if (!rows.has(table)) rows.set(table, []);
   return rows;
 }
 

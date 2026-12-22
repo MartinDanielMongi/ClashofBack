@@ -1,5 +1,6 @@
 import { isoTime } from './history.js';
 import { analyzeWar } from './war.js';
+import { createDiscordReminders } from './discord-reminders.js';
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 export function normalizeWhatsAppPhone(value) {
@@ -15,13 +16,23 @@ export function normalizeWhatsAppPhone(value) {
   }
   return /^[1-9]\d{6,14}$/.test(digits) ? digits : '';
 }
-export function reminderText({ name, clanName, kind, round, endTime, now = Date.now() }) {
+const defaultText = 'Hola {jugador}, quedan {tiempo} para terminar la guerra y todavía no atacaste.';
+const maxLength = 800;
+
+export function reminderText({ template, name, clanName, opponentName, kind, round, endTime, now = Date.now() }) {
   const minutes = Math.ceil((new Date(endTime).getTime() - now) / 60000);
   const remaining =
     minutes >= 60
       ? `${Math.floor(minutes / 60)} h${minutes % 60 ? ' ' + (minutes % 60) + ' min' : ''}`
       : `${minutes} min`;
-  return `Hola ${name}, quedan ${remaining} para terminar ${kind === 'cwl' ? 'la ronda ' + round + ' de CWL' : 'la guerra normal'} de ${clanName} y todavía no registrás ataques. ¡Entrá a Clash of Clans y ayudá al clan!`;
+  const fields = {
+    jugador: name,
+    clan: clanName,
+    rival: opponentName,
+    tiempo: remaining,
+    guerra: kind === 'cwl' ? (round ? 'la ronda ' + round + ' de CWL' : 'la ronda de CWL') : 'la guerra normal',
+  };
+  return (template ?? defaultText).replace(/\{(jugador|clan|rival|tiempo|guerra)\}/g, (_, key) => fields[key]);
 }
 export function createReminderStore({ history, now = Date.now }) {
   const db = history.db;
@@ -41,6 +52,24 @@ export function createReminderStore({ history, now = Date.now }) {
   async function setEnabled(tag, enabled) {
     await ensure(tag);
     await db.run('UPDATE reminder_settings SET enabled=? WHERE clan_tag=?', enabled ? 1 : 0, tag);
+  }
+  async function getTemplate(tag) {
+    const row = await db.one('SELECT message_text FROM reminder_templates WHERE clan_tag=?', tag);
+    return { text: row?.message_text ?? defaultText, defaultText, maxLength };
+  }
+  async function saveTemplate(tag, value) {
+    if (typeof value !== 'string' || !value.trim() || !value.isWellFormed() || value.length > maxLength)
+      throw fail(400, `Escribí un mensaje de hasta ${maxLength} caracteres.`);
+    const text = value.trim();
+    if (text === defaultText) {
+      await db.run('DELETE FROM reminder_templates WHERE clan_tag=?', tag);
+    } else {
+      await db.run(
+        'INSERT INTO reminder_templates(clan_tag,message_text) VALUES(?,?) ON DUPLICATE KEY UPDATE message_text=VALUES(message_text)',
+        tag, text,
+      );
+    }
+    return { text, defaultText, maxLength };
   }
   async function contact(tag, member) {
     return await db.one(
@@ -145,6 +174,7 @@ export function createReminderStore({ history, now = Date.now }) {
     );
     return {
       settings: await settings(tag),
+      template: await getTemplate(tag),
       contacts: await db.all(
         'SELECT member_tag AS tag,phone FROM reminder_contacts WHERE clan_tag=? ORDER BY member_tag',
         tag,
@@ -155,7 +185,10 @@ export function createReminderStore({ history, now = Date.now }) {
   }
   async function job(tag, id) {
     return await db.one(
-      'SELECT r.*,w.kind,w.round_number,w.war_tag,w.opponent_tag FROM war_reminders r JOIN history_wars w ON w.id=r.war_id WHERE r.clan_tag=? AND r.id=?',
+      `SELECT r.*,w.kind,w.round_number,w.war_tag,w.opponent_tag,t.message_text
+       FROM war_reminders r JOIN history_wars w ON w.id=r.war_id
+       LEFT JOIN reminder_templates t ON t.clan_tag=r.clan_tag
+       WHERE r.clan_tag=? AND r.id=?`,
       tag,
       id,
     );
@@ -168,6 +201,7 @@ export function createReminderStore({ history, now = Date.now }) {
     db,
     settings,
     setEnabled,
+    saveTemplate,
     contact,
     saveContact,
     removeContact,
@@ -186,6 +220,7 @@ export function createReminderEngine({
   store,
   listClans = async () => await history.tracked(),
   apiFetch = fetch,
+  discordFetch = fetch,
   token = () => process.env.COC_API_TOKEN,
   now = Date.now,
   intervalMs = 60000,
@@ -286,8 +321,10 @@ export function createReminderEngine({
     if (!contact) throw fail(409, 'El miembro no tiene teléfono guardado.');
     const member = war.clan.members.find((member) => member.tag === row.member_tag);
     const message = reminderText({
+      template: row.message_text,
       name: member.name,
       clanName: war.clan.name,
+      opponentName: war.opponent.name || war.opponent.tag,
       kind: row.kind,
       round: row.round_number,
       endTime: isoTime(war.endTime),
@@ -301,11 +338,14 @@ export function createReminderEngine({
       expiresAt: Math.min(end, now() + 30000),
     };
   }
+  const discord = createDiscordReminders({ db: store.db, freshWar, now, discordFetch });
   async function tick() {
     if (running) return;
     running = true;
     try {
-      for (const tag of await listClans()) await checkClan(tag, { background: true }).catch(() => {});
+      const clans = await listClans();
+      await discord.tick(clans).catch(() => console.warn('No se pudieron revisar los avisos de Discord.'));
+      for (const tag of clans) await checkClan(tag, { background: true }).catch(() => {});
     } finally {
       running = false;
     }
@@ -328,5 +368,5 @@ export function createReminderEngine({
     clearTimeout(starting);
     timer = null;
   }
-  return { checkClan, link, start, stop };
+  return { checkClan, link, discord, start, stop };
 }

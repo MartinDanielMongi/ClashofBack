@@ -70,6 +70,9 @@ CREATE TABLE IF NOT EXISTS history_attacks (
 CREATE TABLE IF NOT EXISTS reminder_settings (
  clan_tag VARCHAR(32) PRIMARY KEY, enabled TINYINT NOT NULL DEFAULT 1,last_checked BIGINT,last_error TEXT
 );
+CREATE TABLE IF NOT EXISTS reminder_templates (
+ clan_tag VARCHAR(32) PRIMARY KEY, message_text TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS reminder_contacts (
  clan_tag VARCHAR(32) NOT NULL,member_tag VARCHAR(32) NOT NULL,phone VARCHAR(32) NOT NULL,updated_at BIGINT NOT NULL,
  PRIMARY KEY(clan_tag,member_tag)
@@ -79,6 +82,18 @@ CREATE TABLE IF NOT EXISTS war_reminders (
  member_name VARCHAR(255) NOT NULL,clan_name VARCHAR(255) NOT NULL,end_time VARCHAR(32) NOT NULL,status VARCHAR(32) NOT NULL,
  created_at BIGINT NOT NULL,last_opened BIGINT,UNIQUE(war_id,member_tag),INDEX(clan_tag,status),
  FOREIGN KEY(war_id) REFERENCES history_wars(id)
+);
+CREATE TABLE IF NOT EXISTS discord_channels (
+ clan_tag VARCHAR(32) PRIMARY KEY, webhook VARCHAR(300) NOT NULL, channel_id VARCHAR(20) NOT NULL,
+ automatic TINYINT NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS discord_members (
+ clan_tag VARCHAR(32) NOT NULL, member_tag VARCHAR(32) NOT NULL, discord_id VARCHAR(20) NOT NULL,
+ PRIMARY KEY(clan_tag,member_tag)
+);
+CREATE TABLE IF NOT EXISTS discord_alerts (
+ war_id BIGINT PRIMARY KEY, attempted_at BIGINT, sent_at BIGINT, automatic_used TINYINT NOT NULL DEFAULT 0,
+ last_error VARCHAR(255), FOREIGN KEY(war_id) REFERENCES history_wars(id) ON DELETE CASCADE
 );
 CREATE TABLE IF NOT EXISTS dark_of_clans_migrations (
  migration_id VARCHAR(100) PRIMARY KEY, applied_at BIGINT NOT NULL, details TEXT NOT NULL

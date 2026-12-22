@@ -585,12 +585,49 @@ export function createAuth({
       await reminderEngine.checkClan(clan.tag);
       res.json({
         ...(await reminderStore.list(clan.tag)),
+        discord: await reminderEngine.discord.list(clan.tag),
         canManage: isLeader,
         canManageContacts: true,
         canOpen: true,
         members: (clan.memberList ?? []).map(({ tag, name }) => ({ tag, name })),
         clan: { tag: clan.tag, name: clan.name },
       });
+    }),
+  );
+  function discordRoute(handler, leaderOnly = false) {
+    return route(async (req, res) => {
+      const { clan, isLeader } = await reminderAccess(req);
+      if (leaderOnly && !isLeader) throw fail(403, 'Solo el líder puede configurar el canal de Discord.');
+      if (req.params.clan !== clan.tag) throw fail(409, 'Cambiaste de clan. Actualizá el panel.');
+      const result = await handler(reminderEngine.discord, clan, req);
+      res.json(result ?? { ok: true });
+    });
+  }
+  const discordPath = '/reminders/discord/:clan';
+  router.put(discordPath + '/channel', discordRoute((discord, clan, req) =>
+    discord.connect(clan.tag, req.body?.webhook), true));
+  router.delete(discordPath + '/channel', discordRoute(async (discord, clan) => {
+    await discord.disconnect(clan.tag);
+  }, true));
+  router.put(discordPath + '/automatic', discordRoute((discord, clan, req) =>
+    discord.setAutomatic(clan.tag, req.body?.enabled), true));
+  router.put(discordPath + '/members/:member', discordRoute(async (discord, clan, req) => {
+    const tag = req.params.member.toUpperCase();
+    if (!clan.memberList.some(member => member.tag === tag))
+      throw fail(400, 'El jugador no pertenece al clan.');
+    await discord.saveMember(clan.tag, tag, req.body?.discordId);
+  }));
+  router.delete(discordPath + '/members/:member', discordRoute(async (discord, clan, req) => {
+    await discord.removeMember(clan.tag, req.params.member.toUpperCase());
+  }));
+  router.post(discordPath + '/send', discordRoute((discord, clan, req) =>
+    discord.send(clan.tag, req.body?.warId, { channelId: req.body?.channelId })));
+  router.put(
+    '/reminders/template',
+    route(async (req, res) => {
+      const { clan } = await reminderAccess(req);
+      if (req.body?.clanTag !== clan.tag) throw fail(409, 'Cambiaste de clan. Actualizá el panel.');
+      res.json(await reminderStore.saveTemplate(clan.tag, req.body.text));
     }),
   );
   router.put(

@@ -8,6 +8,8 @@ import { createReminderStore, createReminderEngine, normalizeWhatsAppPhone, remi
 import { createAuth } from './auth.js';
 
 const clanTag = '#PPP';
+const webhook = 'https://discord.com/api/webhooks/123456789012345678/' + 'x'.repeat(68);
+const discordId = '987654321098765432';
 async function fixture(t, { remaining = 7200000, kind = 'normal', away = false, token = 'test-only' } = {}) {
   const clock = { value: Date.UTC(2026, 11, 20, 12) };
   const war = {
@@ -55,11 +57,25 @@ async function fixture(t, { remaining = 7200000, kind = 'normal', away = false, 
   await store.saveContact(clanTag, '#PYY', '11 8765 4321');
   let fail = false,
     requests = 0;
+  const posts = [];
+  let discordError = false;
   const engine = createReminderEngine({
     history,
     store,
     now,
     token: () => token,
+    discordFetch: async (url, options) => {
+      assert.equal(options.redirect, 'error');
+      if (options.method === 'POST') {
+        assert.ok(url.endsWith('?wait=true'));
+        posts.push(JSON.parse(options.body));
+        if (discordError) throw Error(url);
+        return { ok: true, json: async () => ({ id: '123456789012345679' }) };
+      }
+      return { ok: true, json: async () => ({
+        type: 1, channel_id: '123456789012345670', guild_id: '123456789012345671',
+      }) };
+    },
     apiFetch: async (url, options) => {
       requests++;
       assert.equal(options.headers.Authorization, 'Bearer test-only');
@@ -74,6 +90,8 @@ async function fixture(t, { remaining = 7200000, kind = 'normal', away = false, 
     history,
     store,
     engine,
+    posts,
+    failDiscord: () => { discordError = true; },
     clock,
     war,
     fail: () => {
@@ -83,6 +101,59 @@ async function fixture(t, { remaining = 7200000, kind = 'normal', away = false, 
   };
 }
 
+test('Discord verifica ataques de CWL, limita menciones y evita duplicados aun con WhatsApp desactivado', async t => {
+  const f = await fixture(t, { remaining: 7200001, kind: 'cwl', away: true });
+  const { discord } = f.engine;
+  await f.store.setEnabled(clanTag, false);
+  await f.store.removeContact(clanTag, '#PYP');
+  await discord.connect(clanTag, webhook);
+  await discord.saveMember(clanTag, '#PYP', discordId);
+  await discord.saveMember(clanTag, '#PYY', '123456789012345672');
+  assert.equal((await discord.list(clanTag)).automatic, false);
+  await discord.setAutomatic(clanTag, true);
+  await discord.tick([clanTag]);
+  assert.equal(f.posts.length, 0);
+  f.clock.value++;
+  f.war.opponent.name = '@everyone <@123456789012345672>';
+  await Promise.all([discord.tick([clanTag]), discord.tick([clanTag])]);
+  await discord.tick([clanTag]);
+  assert.equal(f.posts.length, 1);
+  assert.deepEqual(f.posts[0].allowed_mentions, { parse: [], users: [discordId] });
+  assert.match(f.posts[0].content, /CWL · Ronda 3/);
+  assert.match(f.posts[0].content, /<@987654321098765432>/);
+  assert.doesNotMatch(f.posts[0].content, /@everyone|<@123456789012345672>|54911/);
+  const [alert] = (await discord.list(clanTag)).alerts;
+  assert.equal(alert.sentAt, f.clock.value);
+  await assert.rejects(discord.send('#GGG', alert.warId), { status: 409 });
+  await assert.rejects(discord.send(clanTag, alert.warId, { channelId: '123456789012345670' }), { status: 409 });
+  f.clock.value += 61000;
+  f.war.clan.members[0].attacks = [
+    { order: 2, attackerTag: '#PYP', defenderTag: '#QQY', stars: 3, destructionPercentage: 100 },
+  ];
+  f.war.clan.attacks++;
+  await assert.rejects(discord.send(clanTag, alert.warId, { channelId: '123456789012345670' }), { status: 409 });
+  assert.equal(f.posts.length, 1);
+});
+test('Discord no reintenta un envío incierto ni devuelve la URL privada', async t => {
+  const f = await fixture(t);
+  const { discord } = f.engine;
+  await assert.rejects(discord.connect(clanTag, webhook.replace('discord.com', 'discord.com.invalid')), { status: 400 });
+  await assert.rejects(discord.saveMember(clanTag, '#PYP', '@everyone'), { status: 400 });
+  await discord.connect(clanTag, webhook);
+  await discord.saveMember(clanTag, '#PYP', discordId);
+  await discord.tick([clanTag]);
+  assert.equal(f.posts.length, 0);
+  await discord.setAutomatic(clanTag, true);
+  f.failDiscord();
+  await discord.tick([clanTag]);
+  f.clock.value += 60000;
+  await discord.tick([clanTag]);
+  const state = await discord.list(clanTag);
+  assert.equal(f.posts.length, 1);
+  assert.match(state.alerts[0].error, /no confirmó/);
+  assert.equal(state.alerts[0].sentAt, null);
+  assert.doesNotMatch(JSON.stringify(state), /webhooks|xxxxxxxx/);
+});
 test('normaliza celulares como JobDelivery y rechaza entradas inválidas', () => {
   assert.equal(normalizeWhatsAppPhone('11 1234-5678'), '5491112345678');
   assert.equal(normalizeWhatsAppPhone('+54 11 1234 5678'), '5491112345678');
@@ -142,8 +213,13 @@ test('CWL identifica al clan como oponente y excluye a quien ya usó su ataque',
   assert.equal(rows[0].kind, 'cwl');
   assert.equal(rows[0].round, 3);
   const link = await f.engine.link(clanTag, rows[0].id);
-  assert.match(link.message, /quedan 12 h/);
-  assert.match(link.message, /ronda 3 de CWL/);
+  assert.equal(link.message, 'Hola Sin atacar, quedan 12 h para terminar la guerra y todavía no atacaste.');
+  const custom = '⚔️ {jugador}, vamos por {clan}!\nQuedan {tiempo} en {guerra} contra {rival}. #1 & +';
+  await f.store.saveTemplate(clanTag, custom);
+  const next = await f.engine.link(clanTag, rows[0].id);
+  assert.equal(next.message, '⚔️ Sin atacar, vamos por Mi clan!\nQuedan 12 h en la ronda 3 de CWL contra Rival. #1 & +');
+  assert.equal(new URL(next.href).searchParams.get('text'), next.message);
+  assert.equal((await f.store.list('#GGG')).template.text, (await f.store.list(clanTag)).template.defaultText);
 });
 test('preparación, guerra terminada, desactivación y ausencia de teléfono no generan enlaces', async (t) => {
   const f = await fixture(t);
@@ -218,7 +294,7 @@ test('no utiliza datos demo ni expone recordatorios de otro clan', async (t) => 
   assert.equal(f.requests(), 0);
   await assert.rejects(f.engine.link('#GGG', 1), (e) => e.status === 404);
 });
-test('recordatorios y teléfonos sobreviven al reinicio sin duplicarse', async () => {
+test('recordatorios, teléfonos y plantilla sobreviven al reinicio sin duplicarse', async () => {
   let h = createHistoryStore({ db: await testDatabase() });
   try {
     const now = Date.now(),
@@ -237,6 +313,7 @@ test('recordatorios y teléfonos sobreviven al reinicio sin duplicarse', async (
       };
     const saved = await h.saveSnapshot({ clanTag, kind: 'normal', war });
     let store = createReminderStore({ history: h });
+    await store.saveTemplate(clanTag, '¡Vamos {jugador}! 💪');
     await store.saveContact(clanTag, '#PYP', '1112345678');
     const row = await h.db.one('SELECT * FROM history_wars WHERE id=?', saved.id);
     await store.apply(row, war);
@@ -245,6 +322,7 @@ test('recordatorios y teléfonos sobreviven al reinicio sin duplicarse', async (
     store = createReminderStore({ history: h });
     await store.apply(row, war);
     assert.equal((await store.list(clanTag)).contacts.length, 1);
+    assert.equal((await store.list(clanTag)).template.text, '¡Vamos {jugador}! 💪');
     assert.equal((await store.list(clanTag)).reminders.length, 1);
   } finally {
     await h.close();
@@ -258,8 +336,7 @@ test('el texto usa los minutos reales y codifica caracteres del mensaje', () => 
     endTime: new Date(900000).toISOString(),
     now: 0,
   });
-  assert.match(text, /15 min/);
-  assert.match(text, /Pepe & Ana/);
+  assert.equal(text, 'Hola Pepe & Ana, quedan 15 min para terminar la guerra y todavía no atacaste.');
 });
 test('líder y colíder gestionan teléfonos y abren avisos durante la guerra, solo el líder los configura', async (t) => {
   const old = process.env.COC_API_TOKEN;
@@ -327,6 +404,18 @@ test('líder y colíder gestionan teléfonos y abren avisos durante la guerra, s
   assert.equal((await call('reminders', { session: false })).status, 401);
   const data = await call('reminders?clanTag=%23GGG');
   assert.equal(data.status, 200);
+  const discord = 'reminders/discord/%23PPP/';
+  const configure = () => call(discord + 'channel', { method: 'PUT', body: { webhook } });
+  assert.equal((await configure()).status, 200);
+  assert.equal((await call(discord.replace('PPP', 'GGG') + 'channel', { method: 'DELETE' })).status, 409);
+  const saveMessage = (text, tag = clanTag) =>
+    call('reminders/template', { method: 'PUT', body: { clanTag: tag, text } });
+  const { defaultText, maxLength } = data.body.template;
+  assert.equal(data.body.template.text, defaultText);
+  assert.equal((await saveMessage('Otro clan', '#GGG')).status, 409);
+  for (const invalid of [null, 123, '   ', 'a'.repeat(maxLength + 1)])
+    assert.equal((await saveMessage(invalid)).status, 400);
+  assert.equal((await saveMessage('Mensaje fijo')).status, 200);
   assert.equal(data.body.clan.tag, clanTag);
   assert.equal(data.body.canManage, true);
   assert.equal(data.body.canOpen, true);
@@ -338,9 +427,10 @@ test('líder y colíder gestionan teléfonos y abren avisos durante la guerra, s
   );
   assert.equal((await call('reminders/settings', { method: 'PUT', body: { enabled: 'yes' } })).status, 400);
   const id = data.body.reminders[0].id;
-  assert.equal((await call('reminders/' + id + '/open', { method: 'POST', body: {} })).status, 200);
+  assert.equal((await call('reminders/' + id + '/open', { method: 'POST', body: {} })).body.message, 'Mensaje fijo');
   role = 'coLeader';
   assert.equal((await call('reminders')).status, 403);
+  assert.equal((await saveMessage('Cambio sin permiso')).status, 403);
   const open = () => call('reminders/' + id + '/open', { method: 'POST', body: {} });
   assert.equal((await open()).status, 403);
   rosterRole = 'coLeader';
@@ -349,7 +439,20 @@ test('líder y colíder gestionan teléfonos y abren avisos durante la guerra, s
   assert.equal(view.body.clan.tag, clanTag);
   assert.equal(view.body.canManage, false);
   assert.equal(view.body.canOpen, true);
+  assert.equal(view.body.template.text, 'Mensaje fijo');
+  assert.equal((await saveMessage('  {jugador}, quedan {tiempo} en {guerra}.  ')).status, 200);
   assert.equal(view.body.canManageContacts, true);
+  assert.equal(view.body.discord.channelId, '123456789012345670');
+  assert.doesNotMatch(JSON.stringify(view.body), /webhooks|xxxxxxxx/);
+  assert.equal((await configure()).status, 403);
+  assert.equal((await call(discord + 'automatic', { method: 'PUT', body: { enabled: true } })).status, 403);
+  const associate = () => call(discord + 'members/%23PYP', { method: 'PUT', body: { discordId } });
+  assert.equal((await associate()).status, 200);
+  const send = (channelId = view.body.discord.channelId) =>
+    call(discord + 'send', { method: 'POST', body: { warId: data.body.reminders[0].warId, channelId } });
+  assert.equal((await send('123456789012345679')).status, 409);
+  assert.equal((await send()).body.mentions, 1);
+  assert.match(f.posts[0].content, /Quedan 8 h/);
   assert.deepEqual(view.body.contacts, data.body.contacts);
   assert.deepEqual(view.body.members, data.body.members);
   assert.equal(view.body.reminders[0].memberTag, '#PYP');
@@ -365,13 +468,18 @@ test('líder y colíder gestionan teléfonos y abren avisos durante la guerra, s
   const opened = await open();
   assert.equal(opened.status, 200);
   assert.equal(new URL(opened.body.href).pathname, '/5491112345678');
-  assert.match(opened.body.message, /quedan 8 h/);
+  assert.equal(opened.body.message, 'Sin atacar, quedan 8 h en la guerra normal.');
+  assert.equal((await saveMessage(defaultText)).status, 200);
+  assert.match((await open()).body.message, /^Hola Sin atacar, quedan 8 h/);
   const settings = await call('reminders/settings', { method: 'PUT', body: { enabled: false, role: 'leader' } });
   assert.equal(settings.status, 403);
   await f.store.setEnabled(clanTag, false);
   assert.equal((await open()).status, 409);
   await f.store.setEnabled(clanTag, true);
   role = rosterRole = 'member';
+  assert.equal((await associate()).status, 403);
+  assert.equal((await send()).status, 403);
+  assert.equal((await saveMessage('Cambio de miembro')).status, 403);
   assert.equal((await call('reminders')).status, 403);
   assert.equal((await save(contact, '1122334455')).status, 403);
   assert.equal((await call(contact, { method: 'DELETE' })).status, 403);
