@@ -95,6 +95,17 @@ CREATE TABLE IF NOT EXISTS discord_alerts (
  war_id BIGINT PRIMARY KEY, attempted_at BIGINT, sent_at BIGINT, automatic_used TINYINT NOT NULL DEFAULT 0,
  last_error VARCHAR(255), FOREIGN KEY(war_id) REFERENCES history_wars(id) ON DELETE CASCADE
 );
+CREATE TABLE IF NOT EXISTS usage_opens (
+ day_id INT NOT NULL, country CHAR(2) NOT NULL, opens BIGINT NOT NULL,
+ PRIMARY KEY(day_id,country)
+);
+CREATE TABLE IF NOT EXISTS usage_accounts (
+ day_id INT NOT NULL, account_id BIGINT NOT NULL, country CHAR(2) NOT NULL,
+ PRIMARY KEY(day_id,account_id), FOREIGN KEY(account_id) REFERENCES users(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS usage_clans (
+ day_id INT NOT NULL, clan_tag VARCHAR(32) NOT NULL, PRIMARY KEY(day_id,clan_tag)
+);
 CREATE TABLE IF NOT EXISTS dark_of_clans_migrations (
  migration_id VARCHAR(100) PRIMARY KEY, applied_at BIGINT NOT NULL, details TEXT NOT NULL
 );

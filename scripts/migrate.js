@@ -29,7 +29,7 @@ function readSQLite(dir) {
   if (!rows.has('donation_seasons')) rows.set('donation_seasons', []);
   if (!rows.has('prize_feeders')) rows.set('prize_feeders', []);
   if (!rows.has('reminder_templates')) rows.set('reminder_templates', []);
-  for (const table of ['discord_channels', 'discord_members', 'discord_alerts'])
+  for (const table of ['discord_channels', 'discord_members', 'discord_alerts', 'usage_opens', 'usage_accounts', 'usage_clans'])
     if (!rows.has(table)) rows.set(table, []);
   return rows;
 }

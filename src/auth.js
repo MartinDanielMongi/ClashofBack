@@ -11,6 +11,7 @@ import { promisify } from 'node:util';
 import { rateLimit } from 'express-rate-limit';
 import { createMailer } from './mail.js';
 import { supercellDenial } from './supercell-denial.js';
+import { createUsage } from './usage.js';
 
 const scrypt = promisify(derive);
 const hash = (value) => createHash('sha256').update(value).digest('hex');
@@ -27,6 +28,7 @@ async function passwordHash(password) {
 
 export function createAuth({
   db,
+  adminEmail = process.env.ADMIN_EMAIL,
   apiFetch = fetch,
   sendMail,
   origin = process.env.APP_ORIGIN || 'http://127.0.0.1:5173',
@@ -44,6 +46,27 @@ export function createAuth({
   const send = sendMail ?? mailer.sendAccountEmail;
   const community = createCommunity({ db, history: historyStore });
   const village = createVillage({ db, deliver: mailer.deliver });
+  const usage = createUsage(db);
+  const ownerEmail = emailValue(adminEmail);
+  const isOwnerAccount = user => validEmail(ownerEmail) && user?.email === ownerEmail;
+  const isSiteAdmin = user => isOwnerAccount(user) && !!user.verified;
+
+  // Esta preferencia solo se consulta en aperturas anónimas. Nunca concede permisos.
+  function rememberExcludedBrowser(res) {
+    res.cookie('cc_skip_opens', '1', {
+      path: '/api/auth/me', httpOnly: true, secure: production, sameSite: 'strict',
+      maxAge: 180 * 86400000,
+    });
+  }
+
+  function recordUsage(req, res, user, activity = {}) {
+    if (isOwnerAccount(user)) {
+      if (user.verified) rememberExcludedBrowser(res);
+      return;
+    }
+    if (!user && req.headers.cookie?.split(';').some(c => c.trim() === 'cc_skip_opens=1')) return;
+    return usage.record(req, { ...activity, accountId: user?.id });
+  }
   const router = express.Router();
   router.use((req, res, next) => {
     res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
@@ -111,6 +134,7 @@ export function createAuth({
   };
   const publicUser = (user) => ({
     id: user.id,
+    isSiteAdmin: isSiteAdmin(user),
     email: user.email,
     emailVerified: !!user.verified,
     playerTag: user.player,
@@ -290,6 +314,7 @@ export function createAuth({
       }
       await startSession(res, id, db);
       const user = await db.one('SELECT * FROM users WHERE id=?', id);
+      await recordUsage(req, res, user);
       await reserveEmail(email, 'verification');
       let result;
       try {
@@ -328,6 +353,7 @@ export function createAuth({
           throw fail(401, 'Email o contraseña incorrectos.');
         await startSession(res, user.id, db);
       });
+      await recordUsage(req, res, user);
       res.json({ user: publicUser(user) });
     }),
   );
@@ -335,7 +361,18 @@ export function createAuth({
     '/me',
     route(async (req, res) => {
       const user = await session(req);
+      await recordUsage(req, res, user, { opening: true });
       res.json({ user: user ? publicUser(user) : null });
+    }),
+  );
+  router.get(
+    '/admin/usage',
+    route(async (req, res) => {
+      const user = await requireUser(req);
+      if (!isSiteAdmin(user)) throw fail(403, 'No tenés acceso a las estadísticas del sitio.');
+      const days = req.query.days ?? '30';
+      if (!['7', '30', '90'].includes(days)) throw fail(400, 'Período inválido.');
+      res.json(await usage.report(Number(days), user.id));
     }),
   );
   router.post(
@@ -365,7 +402,9 @@ export function createAuth({
         await db.run('UPDATE users SET verified=1 WHERE id=?', user.id);
         await db.run('DELETE FROM confirmations WHERE user=?', user.id);
       });
-      res.json({ user: publicUser({ ...user, verified: 1 }) });
+      const verifiedUser = { ...user, verified: 1 };
+      if (isSiteAdmin(verifiedUser)) rememberExcludedBrowser(res);
+      res.json({ user: publicUser(verifiedUser) });
     }),
   );
   router.post(
@@ -489,6 +528,7 @@ export function createAuth({
     '/dashboard',
     route(async (req, res) => {
       const { user, profile, clan, role, isLeader } = await access(req);
+      await recordUsage(req, res, user, { clanTag: clan?.tag });
       if (clan) {
         await community.observe(clan);
         if (historyStore) {

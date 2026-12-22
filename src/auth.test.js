@@ -14,6 +14,7 @@ test('registro, sesiones, identidad y autorización del líder', async (t) => {
   const origin = 'http://127.0.0.1:5173';
   const { router, db } = createAuth({
     db: await testDatabase(),
+    adminEmail: 'site-owner@example.com',
     origin,
     sendMail: async (email, url) => {
       mailUrl = url;
@@ -86,12 +87,15 @@ test('registro, sesiones, identidad y autorización del líder', async (t) => {
     assert.equal(linked.body.clan, null);
     assert.equal(linked.body.user.clanTag, null);
     assert.equal((await call('dashboard')).body.isLeader, false);
+    assert.equal((await db.one('SELECT COUNT(*) AS n FROM usage_clans')).n, 0);
     assert.equal((await call('clan')).status, 403);
     role = 'coLeader';
     assert.equal((await call('dashboard')).body.role, 'coLeader');
     assert.equal((await call('clan')).status, 403);
     role = 'leader';
     assert.equal((await call('dashboard')).body.isLeader, true);
+    assert.equal((await call('admin/usage')).status, 403);
+    assert.equal((await db.one('SELECT COUNT(*) AS n FROM usage_clans')).n, 1);
     assert.equal((await call('clan', { note: 'Plan de guerra' }, 'PUT')).status, 200);
     assert.equal((await call('clan')).body.note, 'Plan de guerra');
     available = false;
