@@ -17,9 +17,11 @@ export function normalizeWhatsAppPhone(value) {
   return /^[1-9]\d{6,14}$/.test(digits) ? digits : '';
 }
 const defaultText = 'Hola {jugador}, quedan {tiempo} para terminar la guerra y todavía no atacaste.';
+const partialText = 'Hola {jugador}, quedan {tiempo} para terminar la guerra y te falta un ataque.';
 const maxLength = 800;
 
-export function reminderText({ template, name, clanName, opponentName, kind, round, endTime, now = Date.now() }) {
+export function reminderText({ template, name, clanName, opponentName, kind, round, endTime, now = Date.now(),
+  attacksUsed = 0, attacksLeft = kind === 'cwl' ? 1 : 2 }) {
   const minutes = Math.ceil((new Date(endTime).getTime() - now) / 60000);
   const remaining =
     minutes >= 60
@@ -30,9 +32,11 @@ export function reminderText({ template, name, clanName, opponentName, kind, rou
     clan: clanName,
     rival: opponentName,
     tiempo: remaining,
+    pendientes: attacksLeft,
     guerra: kind === 'cwl' ? (round ? 'la ronda ' + round + ' de CWL' : 'la ronda de CWL') : 'la guerra normal',
   };
-  return (template ?? defaultText).replace(/\{(jugador|clan|rival|tiempo|guerra)\}/g, (_, key) => fields[key]);
+  const text = template ?? (attacksUsed > 0 ? partialText : defaultText);
+  return text.replace(/\{(jugador|clan|rival|tiempo|guerra|pendientes)\}/g, (_, key) => fields[key]);
 }
 export function createReminderStore({ history, now = Date.now }) {
   const db = history.db;
@@ -55,7 +59,7 @@ export function createReminderStore({ history, now = Date.now }) {
   }
   async function getTemplate(tag) {
     const row = await db.one('SELECT message_text FROM reminder_templates WHERE clan_tag=?', tag);
-    return { text: row?.message_text ?? defaultText, defaultText, maxLength };
+    return { text: row?.message_text ?? defaultText, defaultText, partialText, maxLength };
   }
   async function saveTemplate(tag, value) {
     if (typeof value !== 'string' || !value.trim() || !value.isWellFormed() || value.length > maxLength)
@@ -69,7 +73,7 @@ export function createReminderStore({ history, now = Date.now }) {
         tag, text,
       );
     }
-    return { text, defaultText, maxLength };
+    return { text, defaultText, partialText, maxLength };
   }
   async function contact(tag, member) {
     return await db.one(
@@ -114,7 +118,7 @@ export function createReminderStore({ history, now = Date.now }) {
          AND EXISTS (
            SELECT 1 FROM history_members m
            JOIN reminder_contacts c ON c.member_tag=m.tag
-           WHERE m.war_id=w.id AND m.used=0 AND c.clan_tag=w.clan_tag ${missing}
+           WHERE m.war_id=w.id AND m.remaining>0 AND c.clan_tag=w.clan_tag ${missing}
          )
        ORDER BY w.end_time`,
       tag,
@@ -133,7 +137,7 @@ export function createReminderStore({ history, now = Date.now }) {
       );
       return;
     }
-    const members = analyzeWar(war).notAttacked;
+    const members = analyzeWar(war).pending;
     const tags = new Set(members.map((member) => member.tag));
     for (const old of await db.all('SELECT id,member_tag FROM war_reminders WHERE war_id=?', warRow.id))
       if (!tags.has(old.member_tag))
@@ -163,11 +167,12 @@ export function createReminderStore({ history, now = Date.now }) {
     const pending = await db.all(
       `SELECT w.id AS warId, w.kind, w.round_number AS round, w.opponent_name AS opponentName,
               w.end_time AS endTime, m.tag AS memberTag, m.name AS memberName,
+              m.used AS attacksUsed, m.remaining AS attacksLeft, w.attack_limit AS attackLimit,
               r.id, r.last_opened AS lastOpened, r.clan_name AS clanName
        FROM history_wars w JOIN history_members m ON m.war_id=w.id
        LEFT JOIN reminder_contacts c ON c.clan_tag=w.clan_tag AND c.member_tag=m.tag
        LEFT JOIN war_reminders r ON r.war_id=w.id AND r.member_tag=c.member_tag AND r.status='ready'
-       WHERE w.clan_tag=? AND w.state='inWar' AND w.end_time>? AND m.used=0
+       WHERE w.clan_tag=? AND w.state='inWar' AND w.end_time>? AND m.remaining>0
        ORDER BY w.end_time,m.name`,
       tag,
       new Date(now()).toISOString(),
@@ -243,7 +248,7 @@ export function createReminderEngine({
         signal: AbortSignal.timeout(10000),
       });
     } catch {
-      throw fail(503, 'No se pudo verificar quién sigue sin atacar.');
+      throw fail(503, 'No se pudo verificar quién tiene ataques pendientes.');
     }
     if (!response.ok)
       throw fail(503, 'Supercell no permitió verificar los ataques. Revisá el registro público y la conexión.');
@@ -311,17 +316,15 @@ export function createReminderEngine({
     await store.apply({ ...row, id: row.war_id }, war);
     const end = new Date(isoTime(war.endTime)).getTime(),
       remaining = end - now();
-    if (
-      war.state !== 'inWar' ||
-      remaining <= 0 ||
-      !analyzeWar(war).notAttacked.some((member) => member.tag === row.member_tag)
-    )
-      throw fail(409, 'Este miembro ya atacó o la guerra no está activa.');
+    if (war.state !== 'inWar' || remaining <= 0) throw fail(409, 'La guerra no está activa.');
+    const member = analyzeWar(war).pending.find(m => m.tag === row.member_tag);
+    if (!member) throw fail(409, 'Este miembro ya no tiene ataques pendientes.');
     const contact = await store.contact(tag, row.member_tag);
     if (!contact) throw fail(409, 'El miembro no tiene teléfono guardado.');
-    const member = war.clan.members.find((member) => member.tag === row.member_tag);
     const message = reminderText({
       template: row.message_text,
+      attacksUsed: member.used,
+      attacksLeft: member.remaining,
       name: member.name,
       clanName: war.clan.name,
       opponentName: war.opponent.name || war.opponent.tag,

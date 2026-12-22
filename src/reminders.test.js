@@ -169,11 +169,12 @@ test('normaliza celulares como JobDelivery y rechaza entradas inválidas', () =>
   ])
     assert.equal(normalizeWhatsAppPhone(invalid), '');
 });
-test('abre desde el inicio de la guerra solo con cero ataques y conserva el aviso al pasar las dos horas', async (t) => {
+test('mantiene a los jugadores con 0/2 y 1/2 desde el inicio de la guerra', async (t) => {
   const f = await fixture(t, { remaining: 24 * 3600000 });
   await f.engine.checkClan(clanTag, { background: true });
   const early = await f.store.list(clanTag);
-  assert.deepEqual(early.reminders.map(row => row.memberTag), ['#PYP']);
+  assert.deepEqual(early.reminders.map(row => [row.memberTag, row.attacksUsed, row.attackLimit, row.attacksLeft]),
+    [['#PYP', 0, 2, 2], ['#PYY', 1, 2, 1]]);
   const id = early.reminders[0].id;
   await f.engine.checkClan(clanTag, { background: true, force: true });
   assert.equal(f.requests(), 1);
@@ -185,10 +186,36 @@ test('abre desde el inicio de la guerra solo con cero ataques y conserva el avis
   await f.engine.checkClan(clanTag, { force: true });
   const { reminders: rows, preview } = await f.store.list(clanTag);
   assert.deepEqual(preview, []);
-  assert.equal(rows.length, 1);
+  assert.equal(rows.length, 2);
   assert.equal(rows[0].id, id);
   assert.ok(rows[0].lastOpened);
   assert.match((await f.engine.link(clanTag, id)).message, /quedan 2 h/);
+});
+test('si solo queda un jugador con 1/2, WhatsApp y Discord lo incluyen y lo quitan al completar 2/2', async t => {
+  const f = await fixture(t);
+  const { discord } = f.engine;
+  await f.store.removeContact(clanTag, '#PYP');
+  await discord.connect(clanTag, webhook);
+  await discord.saveMember(clanTag, '#PYY', discordId);
+  await discord.setAutomatic(clanTag, true);
+  await f.engine.checkClan(clanTag, { background: true });
+  const { reminders } = await f.store.list(clanTag);
+  assert.deepEqual(reminders.map(r => r.memberTag), ['#PYY']);
+  const { id, warId } = reminders[0];
+  await f.store.saveTemplate(clanTag, 'Ataques pendientes de {jugador}: {pendientes}');
+  assert.equal((await f.engine.link(clanTag, id)).message, 'Ataques pendientes de Ya atacó: 1');
+  await discord.tick([clanTag]);
+  assert.equal(f.posts.length, 1);
+  assert.deepEqual(f.posts[0].allowed_mentions.users, [discordId]);
+  f.clock.value += 61000;
+  f.war.clan.members[1].attacks.push(
+    { order: 2, attackerTag: '#PYY', defenderTag: '#QQY', stars: 2, destructionPercentage: 70 },
+  );
+  f.war.clan.attacks++;
+  await assert.rejects(discord.send(clanTag, warId, { channelId: '123456789012345670' }), { status: 409 });
+  await assert.rejects(f.engine.link(clanTag, id), { status: 409 });
+  assert.equal(f.posts.length, 1);
+  assert.equal((await f.store.list(clanTag)).reminders.length, 0);
 });
 test('la vista previa de CWL incluye jugadores sin teléfono y se actualiza con el historial', async (t) => {
   const f = await fixture(t, { kind: 'cwl', remaining: 12 * 3600000 });
@@ -197,6 +224,7 @@ test('la vista previa de CWL incluye jugadores sin teléfono y se actualiza con 
   assert.equal(preview.length, 1);
   assert.equal(preview[0].kind, 'cwl');
   assert.equal(preview[0].round, 3);
+  assert.equal(preview[0].attackLimit, 1);
   assert.equal(preview[0].memberTag, '#PYP');
   f.war.clan.members[0].attacks = [
     { order: 2, attackerTag: '#PYP', defenderTag: '#QQY', stars: 3, destructionPercentage: 100 },
@@ -228,6 +256,7 @@ test('preparación, guerra terminada, desactivación y ausencia de teléfono no 
   assert.equal((await f.store.list(clanTag)).reminders.length, 0);
   f.war.state = 'inWar';
   await f.store.removeContact(clanTag, '#PYP');
+  await f.store.removeContact(clanTag, '#PYY');
   await f.engine.checkClan(clanTag, { force: true });
   assert.equal((await f.store.list(clanTag)).reminders.length, 0);
   await f.store.saveContact(clanTag, '#PYP', '1112345678');
@@ -240,7 +269,7 @@ test('actualizar no duplica recordatorios y el enlace se prepara sin afirmar ent
   await f.engine.checkClan(clanTag, { force: true });
   await f.engine.checkClan(clanTag, { force: true });
   let rows = (await f.store.list(clanTag)).reminders;
-  assert.equal(rows.length, 1);
+  assert.equal(rows.length, 2);
   const link = await f.engine.link(clanTag, rows[0].id);
   const url = new URL(link.href);
   assert.equal(url.origin, 'https://wa.me');
@@ -250,10 +279,10 @@ test('actualizar no duplica recordatorios y el enlace se prepara sin afirmar ent
   assert.equal('sent' in link, false);
   assert.equal('delivered' in link, false);
   rows = (await f.store.list(clanTag)).reminders;
-  assert.equal(rows.length, 1);
+  assert.equal(rows.length, 2);
   assert.equal(rows[0].lastOpened, f.clock.value);
 });
-test('vuelve a consultar y bloquea el enlace si el jugador ya atacó', async (t) => {
+test('al abrir el chat, el primer ataque cambia el mensaje y el segundo bloquea el enlace', async (t) => {
   const f = await fixture(t);
   await f.engine.checkClan(clanTag, { force: true });
   const id = (await f.store.list(clanTag)).reminders[0].id;
@@ -261,8 +290,16 @@ test('vuelve a consultar y bloquea el enlace si el jugador ya atacó', async (t)
     { order: 2, attackerTag: '#PYP', defenderTag: '#QQY', stars: 3, destructionPercentage: 100 },
   ];
   f.war.clan.attacks = 2;
+  const link = await f.engine.link(clanTag, id);
+  assert.equal(link.message, 'Hola Sin atacar, quedan 2 h para terminar la guerra y te falta un ataque.');
+  const partial = (await f.store.list(clanTag)).reminders.find(row => row.id === id);
+  assert.equal(partial.attacksLeft, 1);
+  f.war.clan.members[0].attacks.push(
+    { order: 3, attackerTag: '#PYP', defenderTag: '#QQY', stars: 1, destructionPercentage: 50 },
+  );
+  f.war.clan.attacks++;
   await assert.rejects(f.engine.link(clanTag, id), (e) => e.status === 409);
-  assert.equal((await f.store.list(clanTag)).reminders.length, 0);
+  assert.deepEqual((await f.store.list(clanTag)).reminders.map(row => row.memberTag), ['#PYY']);
 });
 test('no abre una guerra terminada ni una guerra distinta con el mismo clan', async (t) => {
   const f = await fixture(t);
@@ -420,7 +457,7 @@ test('líder y colíder gestionan teléfonos y abren avisos durante la guerra, s
   assert.equal(data.body.canManage, true);
   assert.equal(data.body.canOpen, true);
   assert.equal(data.body.contacts.length, 2);
-  assert.equal(data.body.reminders.length, 1);
+  assert.equal(data.body.reminders.length, 2);
   assert.equal(
     (await call('reminders/contacts/%23GGG', { method: 'PUT', body: { phone: '1112345678' } })).status,
     400,

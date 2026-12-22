@@ -6,6 +6,7 @@
     "node": ">=22.12.0 <23"
   },
   "scripts": {
+    "predev": "node --env-file-if-exists=.env scripts/ensure-local-mysql.js",
     "dev": "node --env-file-if-exists=.env --watch src/index.js",
     "start": "node --env-file-if-exists=.env src/index.js",
     "test": "node --env-file-if-exists=.env --test --test-concurrency=1",

@@ -98,8 +98,8 @@ export function createDiscordReminders({ db, freshWar, now, discordFetch = fetch
     const remaining = Date.parse(row.end_time) - now();
     if (war.state !== 'inWar' || remaining <= 0 || (automatic && remaining > windowMs))
       throw fail(409, 'La guerra no está en el período de envío.');
-    const ids = [...new Set(analyzeWar(war).notAttacked.map(m => byTag.get(m.tag)).filter(Boolean))];
-    if (!ids.length) throw fail(409, 'Ya no quedan jugadores sin atacar con Discord vinculado.');
+    const ids = [...new Set(analyzeWar(war).pending.map(m => byTag.get(m.tag)).filter(Boolean))];
+    if (!ids.length) throw fail(409, 'Ya no quedan jugadores con ataques pendientes y Discord vinculado.');
 
     // Reservar antes del POST evita duplicados entre procesos, incluso si Discord tarda en contestar.
     const channel = await db.one('SELECT webhook,channel_id,automatic FROM discord_channels WHERE clan_tag=?', tag);
@@ -132,7 +132,7 @@ export function createDiscordReminders({ db, freshWar, now, discordFetch = fetch
        WHERE c.automatic=1 AND w.state='inWar' AND w.end_time>? AND w.end_time<=?
          AND COALESCE(a.automatic_used,0)=0
          AND EXISTS (SELECT 1 FROM history_members m JOIN discord_members d ON d.member_tag=m.tag
-                     WHERE m.war_id=w.id AND m.used=0 AND d.clan_tag=w.clan_tag)`,
+                     WHERE m.war_id=w.id AND m.remaining>0 AND d.clan_tag=w.clan_tag)`,
       new Date(now()).toISOString(), new Date(now() + windowMs).toISOString(),
     );
     for (const row of due) {
