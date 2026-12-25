@@ -25,7 +25,10 @@ test('registro, sesiones, identidad y autorización del líder', async (t) => {
       let body;
       if (url.endsWith('/verifytoken'))
         body = { status: JSON.parse(options.body).token === gameToken ? 'ok' : 'invalid' };
-      else if (url.includes('/players/')) body = { tag: '#PPP', role, clan: role ? { tag: '#QQQ' } : undefined };
+      else if (url.includes('/players/')) body = {
+        tag: '#PPP', role, clan: role ? { tag: '#QQQ' } : undefined, attackWins: 24, donations: 0,
+        heroes: [{ village: 'home', name: 'Hero', level: 8, maxLevel: 10 }, { village: 'builderBase' }],
+      };
       else body = { tag: '#QQQ', name: 'Clan test', memberList: [{ tag: '#PPP', role }] };
       return { ok: true, json: async () => body };
     },
@@ -86,7 +89,11 @@ test('registro, sesiones, identidad y autorización del líder', async (t) => {
     assert.equal(linked.status, 200);
     assert.equal(linked.body.clan, null);
     assert.equal(linked.body.user.clanTag, null);
-    assert.equal((await call('dashboard')).body.isLeader, false);
+    const dashboard = (await call('dashboard')).body;
+    assert.equal(dashboard.isLeader, false);
+    assert.equal(dashboard.player.attackWins, 24);
+    assert.equal(dashboard.player.donations, 0);
+    assert.deepEqual(dashboard.player.heroes, [{ name: 'Hero', level: 8, maxLevel: 10 }]);
     assert.equal((await db.one('SELECT COUNT(*) AS n FROM usage_clans')).n, 0);
     assert.equal((await call('clan')).status, 403);
     role = 'coLeader';

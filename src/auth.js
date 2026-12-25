@@ -278,7 +278,7 @@ export function createAuth({
     }),
   );
   router.get(
-    '/compare/:tag',
+    ['/compare/:tag', '/compare/:tag/:opponent'],
     rateLimit({
       windowMs: 60000,
       limit: 6,
@@ -288,8 +288,13 @@ export function createAuth({
     route(async (req, res) => {
       const controller = new AbortController();
       res.once('close', () => controller.abort());
+      const normalize = tag => '#' + tag.trim().replace(/^#/, '').toUpperCase();
+      const tag = normalize(req.params.tag);
+      if (req.params.opponent !== undefined) {
+        await linkedUser(req);
+        return res.json(await compare({ homeTag: tag }, normalize(req.params.opponent), controller.signal));
+      }
       const context = await membership(req);
-      const tag = '#' + req.params.tag.replace(/^#/, '').toUpperCase();
       res.json(await compare(context, tag, controller.signal));
     }),
   );
@@ -536,10 +541,16 @@ export function createAuth({
           if (historyCollector) void historyCollector.sync(clan.tag).catch(() => {});
         }
       }
-      const { tag, name, townHallLevel, expLevel, trophies, warStars } = profile;
+      const { tag, name, townHallLevel, expLevel, trophies, warStars, bestTrophies,
+        attackWins, defenseWins, donations, donationsReceived } = profile;
       res.json({
         mode: 'live',
-        player: { tag, name, townHallLevel, expLevel, trophies, warStars },
+        player: {
+          tag, name, townHallLevel, expLevel, trophies, warStars, bestTrophies,
+          attackWins, defenseWins, donations, donationsReceived,
+          heroes: (profile.heroes ?? []).filter(h => h.village === 'home')
+            .map(({ name, level, maxLevel }) => ({ name, level, maxLevel })),
+        },
         role,
         isLeader,
         data: clan,

@@ -106,7 +106,7 @@ export function createRosterReader(read) {
     if (cached?.clanTag === clanTag && cached.until > Date.now()) return cached.stats;
     let profile;
     try {
-      profile = current.tag === tag ? current : await read('players/' + encodeURIComponent(tag));
+      profile = current?.tag === tag ? current : await read('players/' + encodeURIComponent(tag));
     } catch (error) {
       if (error.status === 429) throw error;
       throw incomplete();
@@ -158,12 +158,18 @@ export function createRosterReader(read) {
 }
 
 export function createComparison(read, readRosters = createRosterReader(read)) {
-  return async function compare({ clan, profile }, rivalTag, signal) {
-    if (rivalTag === clan.tag) throw fail(400, 'Buscá un clan distinto al tuyo.');
-    if (!validTag.test(rivalTag)) throw fail(400, 'Tag de clan inválido.');
+  async function loadClan(tag) {
+    const result = await read('clans/' + encodeURIComponent(tag));
+    if (result?.tag !== tag) throw incomplete();
+    return result;
+  }
+  return async function compare({ clan: ownClan, profile, homeTag = ownClan?.tag }, rivalTag, signal) {
+    if (!validTag.test(homeTag) || !validTag.test(rivalTag)) throw fail(400, 'Tag de clan inválido.');
+    if (homeTag === rivalTag)
+      throw fail(400, ownClan ? 'Buscá un clan distinto al tuyo.' : 'Elegí dos clanes diferentes.');
+    const clan = ownClan ?? await loadClan(homeTag);
     validateRoster(clan);
-    const opponent = await read('clans/' + encodeURIComponent(rivalTag));
-    if (opponent?.tag !== rivalTag) throw incomplete();
+    const opponent = await loadClan(rivalTag);
     const jobs = await readRosters([clan, opponent], profile, signal);
     const availableSizes = sizes.filter(
       (n) => n <= Math.min(clan.memberList.length, opponent.memberList.length),

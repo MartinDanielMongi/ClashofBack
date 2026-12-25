@@ -202,6 +202,56 @@ test('la formación requiere liderazgo vigente en ambos perfiles y nunca usa el 
   assert.equal(queries, 2);
 });
 
+test('el Explorador compara dos clanes externos sin consultar el perfil ni el clan del usuario', async t => {
+  const { mine, other, read } = league(12);
+  const user = { id: 1, player: '#YYY', verified: 1, clan: '#GGG' };
+  const old = process.env.COC_API_TOKEN;
+  process.env.COC_API_TOKEN = 'test';
+  const queries = [];
+  const { router } = createAuth({
+    db: { one: async () => user },
+    apiFetch: async url => {
+      const path = url.split('/v1/')[1];
+      queries.push(decodeURIComponent(path));
+      return { ok: true, json: () => read(path) };
+    },
+  });
+  const app = express();
+  app.use('/api/auth', router);
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => {
+    server.close();
+    if (old === undefined) delete process.env.COC_API_TOKEN;
+    else process.env.COC_API_TOKEN = old;
+  });
+  const url = 'http://127.0.0.1:' + server.address().port + '/api/auth/compare/';
+  const call = (pair = 'ppp/%23qqq') => fetch(url + pair, { headers: { Cookie: 'cc_session=test' } });
+  assert.equal((await fetch(url + 'ppp/qqq')).status, 401);
+  user.verified = 0;
+  assert.equal((await call()).status, 403);
+  user.verified = 1;
+  assert.equal((await call('%23ppp/PPP')).status, 400);
+  assert.equal((await call('BAD/QQQ')).status, 400);
+  assert.deepEqual(queries, []);
+  const res = await call();
+  assert.equal(res.status, 200);
+  const data = await res.json();
+  assert.equal(data.home.tag, other.tag);
+  assert.equal(data.away.tag, mine.tag);
+  assert.deepEqual(data.sizes, [5, 10]);
+  assert.equal(data.home.reserves.length, 2);
+  assert.equal(data.away.reserves.length, 2);
+  assert.equal(data.favorite, mine.tag);
+  assert.equal(queries.length, 26);
+  assert.ok(!queries.includes('players/#YYY') && !queries.includes('clans/#GGG'));
+  user.clan = null;
+  const reverse = await call('QQQ/PPP');
+  assert.equal(reverse.status, 200);
+  assert.deepEqual((await reverse.json()).away, data.home);
+  assert.equal(queries.length, 28);
+});
+
 test('el Explorador comprueba la membresía vigente y acepta miembros sin privilegios', async (t) => {
   const { mine, other, read, context } = league();
   const user = { id: 1, player: context.profile.tag, verified: 1, clan: other.tag };
