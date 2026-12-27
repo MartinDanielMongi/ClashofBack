@@ -1,4 +1,5 @@
 import { supercellDenial } from './supercell-denial.js';
+import { createClanSearch, searchLimit } from './clan-search.js';
 import { seasonStart } from './prizes.js';
 import { openDatabase } from './database/connection.js';
 import { createReminderStore, createReminderEngine } from './reminders.js';
@@ -47,6 +48,7 @@ setInterval(() => {
 runAlerts();
 setInterval(runAlerts, 60000).unref();
 app.use('/api/auth', auth.router);
+app.get('/api/clans', searchLimit, createClanSearch());
 app.use('/api/clans', createCwlRouter({ onResult: async (tag, result) => await history.saveLeague(tag, result) }));
 app.get('/api/health', async (_, res) => {
   try {
