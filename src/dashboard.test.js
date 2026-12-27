@@ -100,6 +100,8 @@ test('el panel usa el clan actual del jugador verificado y protege la sesión', 
       assert.deepEqual(result.body.standings.ranks.donations, { rank: 1, value: 120, total: 2, change: null });
       assert.equal(result.body.standings.ranks.offense, null);
       assert.equal(result.body.standings.badges.length, 5);
+      assert.equal(result.body.rating.provisional, true);
+      assert.deepEqual(result.body.rewards[0], { id: 'verified', goal: 1, best: 1 });
     });
     await t.test('Mi aldea distingue las victorias históricas de los contadores actuales', async () => {
       achievements = [
@@ -152,6 +154,12 @@ test('el panel usa el clan actual del jugador verificado y protege la sesión', 
       assert.equal(body.data, null);
       assert.equal(body.player.tag, '#PPP');
       assert.equal(body.isLeader, false);
+      assert.equal(body.rewards, undefined);
+      const village = (await get('dashboard?village=1')).body;
+      assert.equal(village.standings, null);
+      assert.equal(village.rating.provisional, true);
+      assert.equal(village.rewards.length, 5);
+      assert.equal(village.rewards.find(b => b.id === 'verified').best, 1);
       assert.equal((await db.one('SELECT clan FROM users WHERE id=1')).clan, null);
       assert.equal((await get('village')).status, 200);
       for (const route of ['history', 'tools/%23GGG', 'clan', 'reminders'])

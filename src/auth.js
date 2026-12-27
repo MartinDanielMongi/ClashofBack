@@ -12,7 +12,7 @@ import { rateLimit } from 'express-rate-limit';
 import { createMailer } from './mail.js';
 import { supercellDenial } from './supercell-denial.js';
 import { createUsage } from './usage.js';
-import { createVillageProfile } from './village-profile.js';
+import { createVillageProfile, villageRating, villageRewards } from './village-profile.js';
 
 const scrypt = promisify(derive);
 const hash = (value) => createHash('sha256').update(value).digest('hex');
@@ -560,18 +560,21 @@ export function createAuth({
         attackWins, defenseWins, donations, donationsReceived } = profile;
       const league = profile.leagueTier?.name ? profile.leagueTier : profile.league;
       const leagueIcons = league?.iconUrls ?? profile.league?.iconUrls;
+      const player = {
+        tag, name, townHallLevel, expLevel, trophies, warStars, bestTrophies,
+        league: league?.name ? { name: league.name, icon: leagueIcons?.small ?? leagueIcons?.tiny ?? leagueIcons?.medium } : null,
+        attackWins, defenseWins, donations, donationsReceived,
+        lifetimeAttackWins: achievementValue(profile.achievements, 'Conqueror'),
+        lifetimeDefenseWins: achievementValue(profile.achievements, 'Unbreakable'),
+        heroes: (profile.heroes ?? []).filter(h => h.village === 'home')
+          .map(({ name, level, maxLevel }) => ({ name, level, maxLevel })),
+      };
+      const rating = req.query.village === '1' ? villageRating(profile, standings) : null;
       res.json({
         mode: 'live',
         standings,
-        player: {
-          tag, name, townHallLevel, expLevel, trophies, warStars, bestTrophies,
-          league: league?.name ? { name: league.name, icon: leagueIcons?.small ?? leagueIcons?.tiny ?? leagueIcons?.medium } : null,
-          attackWins, defenseWins, donations, donationsReceived,
-          lifetimeAttackWins: achievementValue(profile.achievements, 'Conqueror'),
-          lifetimeDefenseWins: achievementValue(profile.achievements, 'Unbreakable'),
-          heroes: (profile.heroes ?? []).filter(h => h.village === 'home')
-            .map(({ name, level, maxLevel }) => ({ name, level, maxLevel })),
-        },
+        player,
+        ...(rating && { rating, rewards: await villageRewards(db, player, rating) }),
         role,
         isLeader,
         data: clan,

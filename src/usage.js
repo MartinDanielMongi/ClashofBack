@@ -59,7 +59,9 @@ export function createUsage(db, now = Date.now) {
            UNION ALL SELECT MIN(day_id) FROM usage_accounts WHERE account_id <> ?
          ) first_seen`, excludedAccountId,
       );
-      const { registered } = await tx.one('SELECT COUNT(*) AS registered FROM users');
+      const { registered, linked } = await tx.one(
+        "SELECT COUNT(*) AS registered, COUNT(CASE WHEN verified=1 AND player <> '' THEN 1 END) AS linked FROM users",
+      );
       const { clans } = await tx.one(
         'SELECT COUNT(DISTINCT clan_tag) AS clans FROM usage_clans WHERE day_id BETWEEN ? AND ?', ...range,
       );
@@ -115,7 +117,7 @@ export function createUsage(db, now = Date.now) {
       const intervals = activeDays - accounts;
       const series = Array.from({ length: days }, (_, i) => point(start + i));
       return {
-        days, start: dateOf(start), end: dateOf(end), registered, opens, accounts, clans,
+        days, start: dateOf(start), end: dateOf(end), registered, linked, opens, accounts, clans,
         since: firstDay == null ? null : dateOf(firstDay),
         returning: accounts - frequency[0], frequency,
         averageDays: accounts ? activeDays / accounts : null,

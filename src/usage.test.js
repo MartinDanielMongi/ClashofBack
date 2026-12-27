@@ -27,6 +27,11 @@ test('usage counts openings separately, deduplicates accounts and clans, and mea
   await record('invalid');
   const summary = await usage.report(7);
   assert.equal(summary.registered, 2);
+  assert.equal(summary.linked, 0);
+  await db.run('UPDATE users SET player=? WHERE id=?', '#PPP', a);
+  assert.equal((await usage.report(7)).linked, 0);
+  await db.run('UPDATE users SET verified=1 WHERE id=?', a);
+  assert.equal((await usage.report(90)).linked, 1);
   assert.equal(summary.accounts, 2);
   assert.equal(summary.opens, 6);
   assert.equal(summary.clans, 1);
@@ -121,6 +126,7 @@ test('site usage requires the configured verified owner, even for clan leaders',
   assert.equal(report.cache, 'no-store');
   assert.equal(report.status, 200);
   assert.equal(report.data.accounts, 0);
+  assert.equal(report.data.linked, 1);
   assert.equal(report.data.opens, 1);
   assert.equal(report.data.clans, 0);
   assert.deepEqual(report.data.countries, [{ country: 'AR', opens: 1, accounts: 0 }]);
@@ -147,5 +153,6 @@ test('site usage requires the configured verified owner, even for clan leaders',
   assert.equal(after.opens, 2);
   assert.equal(after.clans, 1);
   assert.equal(after.registered, 2);
+  assert.equal(after.linked, 2);
   assert.equal((await db.one('SELECT country FROM usage_accounts WHERE account_id=(SELECT id FROM users WHERE email=?)', adminEmail)).country, 'US');
 });

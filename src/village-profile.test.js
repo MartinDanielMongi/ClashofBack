@@ -1,9 +1,41 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createVillageProfile, villageStandings } from './village-profile.js';
+import { createVillageProfile, villageStandings, villageRating, villageRewards } from './village-profile.js';
 import { testDatabase } from './database/testing.js';
 
 const members = [{ tag: '#PPP', donations: 90 }, { tag: '#YYY', donations: 300 }, { tag: '#CCC', donations: 90 }];
+const maxed = { village: 'home', level: 10, maxLevel: 10 };
+const profile = {
+  tag: '#PPP', townHallLevel: 19, warStars: 2000, lifetimeAttackWins: 5000, lifetimeDefenseWins: 1999,
+  heroes: Array(4).fill(maxed), troops: [maxed], spells: [maxed],
+};
+
+test('la puntuación no inventa defensas ni penaliza categorías sin historial', () => {
+  assert.equal(villageRating({}, null).score, null);
+  assert.equal(villageRating(profile, null).score, 100);
+  const ranks = { offense: { value: 80 }, defense: { value: 20 } };
+  const sample = { wars: 4, defended: 2, attacks: 6, opportunities: 8 };
+  const partial = villageRating(profile, { ranks, sample });
+  assert.equal(partial.provisional, true);
+  assert.deepEqual(partial.parts, { army: 100, defense: null, war: 80, activity: 75 });
+  assert.equal(partial.score, 85);
+  const full = villageRating(profile, { ranks, sample: { ...sample, defended: 3 } });
+  assert.equal(full.provisional, false);
+  assert.equal(full.score, 69);
+});
+
+test('las insignias personales funcionan sin clan y Élite exige un récord completo por aldea', async t => {
+  const db = await testDatabase();
+  t.after(() => db.close());
+  const initial = await villageRewards(db, profile, villageRating(profile, null));
+  assert.deepEqual(initial.filter(b => b.best >= b.goal).map(b => b.id), ['verified','conqueror','warHero']);
+  assert.equal(initial.at(-1).best, null);
+  await villageRewards(db, profile, { provisional: false, score: 90 });
+  const later = await villageRewards(db, profile, { provisional: false, score: 80 });
+  assert.equal(later.at(-1).best, 90);
+  const other = await villageRewards(db, { ...profile, tag:'#YYY' }, villageRating(profile, null));
+  assert.equal(other.at(-1).best, null);
+});
 const rep = [{ tag: '#PPP', points: 3, days: 181 }, { tag: '#YYY', points: 7, days: 2 }, { tag: '#CCC', points: 5, days: 5 }];
 function row(warId, tag = '#PPP', difference = 1) {
   return {
