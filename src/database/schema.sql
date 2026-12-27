@@ -116,6 +116,18 @@ CREATE TABLE IF NOT EXISTS village_badges (
 CREATE TABLE IF NOT EXISTS village_scores (
  tag VARCHAR(32) PRIMARY KEY, best INT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS collection_items (
+ item_id INT PRIMARY KEY, details TEXT NOT NULL, image MEDIUMBLOB NOT NULL, added_at BIGINT NOT NULL,
+ INDEX collection_recent (added_at, item_id)
+);
+CREATE TABLE IF NOT EXISTS collection_base_metadata (
+ id TINYINT PRIMARY KEY, details LONGTEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS collection_sync (
+ id TINYINT PRIMARY KEY, state VARCHAR(16) NOT NULL DEFAULT 'idle', started_at BIGINT,
+ finished_at BIGINT, success_at BIGINT, next_at BIGINT NOT NULL DEFAULT 0,
+ added INT NOT NULL DEFAULT 0, issues TEXT
+);
 CREATE TABLE IF NOT EXISTS dark_of_clans_migrations (
  migration_id VARCHAR(100) PRIMARY KEY, applied_at BIGINT NOT NULL, details TEXT NOT NULL
 );

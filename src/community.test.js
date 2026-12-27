@@ -205,6 +205,43 @@ test('importar reemplaza solo alertas de ese JSON y no guarda el original ni per
   assert.equal((await v.list(1)).alerts.length, 3);
   assert.equal((await v.list(1)).alerts[0].name, 'Rayo');
 });
+test('colección por aldea, cantidades, registros desconocidos y listas parciales', () => {
+  const input = { ...data, decos: [{ data: 18000001, cnt: 3 }, { data: 18000001, extra: 'privado' }],
+    obstacles: [], obstacles2: [{ data: 8999999, cnt: 2 }] };
+  assert.deepEqual(planVillage(input, '#PPP', start).collection,
+    { decos: { 18000001: 4 }, obstacles: {}, obstacles2: { 8999999: 2 } });
+  for (const decos of [null, {}, [null], [{ data: 1, cnt: -1 }], [{ data: 1, cnt: 1.5 }], [{ data: 'abc' }]])
+    assert.throws(() => planVillage({ ...data, decos }, '#PPP', start));
+});
+test('omite restos de batalla y conserva los objetos de 2026 y la lápida de Halloween', () => {
+  const input = { ...data,
+    decos: [{ data: 18000241 }, { data: 18000251 }],
+    obstacles: [{ data: 8000009, cnt: 53 }, { data: 8000114, cnt: 27 }, { data: 8000140, cnt: 4 },
+      { data: 8000022 }, { data: 8000023 }, { data: 8000031 }],
+    obstacles2: [{ data: 8000048 }],
+  };
+  assert.deepEqual(planVillage(input, '#PPP', start).collection, {
+    decos: { 18000241: 1, 18000251: 1 }, obstacles: { 8000140: 4, 8000031: 1 }, obstacles2: {},
+  });
+});
+test('una exportación anterior al álbum puede completar la colección sin alterar avisos', async (t) => {
+  const db = await database(t);
+  const v = createVillage({ db, now: () => start + 10000 });
+  const user = { id: 1, player: '#PPP' };
+  await v.sync(user, data);
+  const { plan, alerts } = await v.list(1);
+  delete plan.collection;
+  await db.run('UPDATE villages SET summary=? WHERE user=?', JSON.stringify(plan), user.id);
+  const input = { ...data, decos2: [{ data: 18000038, cnt: 2 }] };
+  await v.sync(user, input);
+  const updated = await v.list(1);
+  assert.deepEqual(updated.alerts, alerts);
+  assert.deepEqual(updated.plan, { ...plan, collection: { decos2: { 18000038: 2 } } });
+  assert.equal((await v.list(2)).plan, null);
+  await assert.rejects(v.sync(user, input), { status: 409 });
+  await v.sync(user, { ...input, timestamp: input.timestamp + 1, decos2: [] });
+  assert.deepEqual((await v.list(1)).plan.collection, { decos2: {} });
+});
 test('alertas sin navegador, solo con consentimiento, por usuario y sin duplicados concurrentes', async (t) => {
   const db = await database(t);
   let time = start;

@@ -12,6 +12,7 @@ import { rateLimit } from 'express-rate-limit';
 import { createMailer } from './mail.js';
 import { supercellDenial } from './supercell-denial.js';
 import { createUsage } from './usage.js';
+import { createCollectionSync } from './collection-sync.js';
 import { createVillageProfile, villageRating, villageRewards } from './village-profile.js';
 
 const scrypt = promisify(derive);
@@ -34,6 +35,7 @@ async function passwordHash(password) {
 
 export function createAuth({
   db,
+  collectionSync = createCollectionSync({ db }),
   adminEmail = process.env.ADMIN_EMAIL,
   apiFetch = fetch,
   sendMail,
@@ -377,11 +379,28 @@ export function createAuth({
       res.json({ user: user ? publicUser(user) : null });
     }),
   );
+  async function requireSiteAdmin(req) {
+    const user = await requireUser(req);
+    if (!isSiteAdmin(user)) throw fail(403, 'No tenés acceso al panel de administración.');
+    return user;
+  }
+  router.get('/admin/collection', route(async (req, res) => {
+    await requireSiteAdmin(req);
+    res.json(await collectionSync.status());
+  }));
+  router.post('/admin/collection', route(async (req, res) => {
+    await requireSiteAdmin(req);
+    const job = await collectionSync.start(true);
+    res.status(job ? 202 : 200).json(await collectionSync.status());
+  }));
+  router.get('/village/catalog', route(async (req, res) => {
+    await linkedUser(req);
+    res.json({ items: await collectionSync.list({ includeBase: true }) });
+  }));
   router.get(
     '/admin/usage',
     route(async (req, res) => {
-      const user = await requireUser(req);
-      if (!isSiteAdmin(user)) throw fail(403, 'No tenés acceso a las estadísticas del sitio.');
+      const user = await requireSiteAdmin(req);
       const days = req.query.days ?? '30';
       if (!['7', '30', '90'].includes(days)) throw fail(400, 'Período inválido.');
       res.json(await usage.report(Number(days), user.id));

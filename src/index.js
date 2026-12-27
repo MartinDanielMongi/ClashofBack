@@ -7,6 +7,7 @@ import { createHistoryStore } from './history.js';
 import { createHistoryCollector } from './history-collector.js';
 import { createCwlRouter } from './cwl.js';
 import { createAuth } from './auth.js';
+import { createCollectionSync } from './collection-sync.js';
 import { analyzeWar, demoWar } from './war.js';
 import express from 'express';
 import { clan, members, analyze } from './data.js';
@@ -27,7 +28,8 @@ const linkedClans = async () =>
 const collector = createHistoryCollector({ history, listClans: linkedClans, archiveFetch: fetch });
 const reminderStore = createReminderStore({ history });
 const reminderEngine = createReminderEngine({ history, store: reminderStore, listClans: linkedClans });
-auth = createAuth({ db, historyStore: history, historyCollector: collector, reminderStore, reminderEngine });
+const collectionSync = createCollectionSync({ db });
+auth = createAuth({ db, historyStore: history, historyCollector: collector, reminderStore, reminderEngine, collectionSync });
 for (const tag of await linkedClans()) await history.track(tag);
 collector.start();
 reminderEngine.start();
@@ -47,6 +49,12 @@ setInterval(() => {
 }, 60000).unref();
 runAlerts();
 setInterval(runAlerts, 60000).unref();
+function checkCollection() {
+  void collectionSync.start().catch(() => console.warn('No se pudo iniciar la actualización del catálogo.'));
+}
+checkCollection();
+setInterval(checkCollection, 60000).unref();
+app.get('/api/collection/images/:id.webp', collectionSync.serveImage);
 app.use('/api/auth', auth.router);
 app.get('/api/clans', searchLimit, createClanSearch());
 app.use('/api/clans', createCwlRouter({ onResult: async (tag, result) => await history.saveLeague(tag, result) }));

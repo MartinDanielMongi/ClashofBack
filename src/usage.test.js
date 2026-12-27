@@ -72,8 +72,14 @@ test('site usage requires the configured verified owner, even for clan leaders',
     else process.env.COC_API_TOKEN = oldToken;
   });
   let verificationToken;
+  let manualRuns = 0;
   const options = {
     db, origin,
+    collectionSync: {
+      start: async manual => { assert.equal(manual, true); manualRuns++; return {}; },
+      status: async () => ({ state: 'ok' }),
+      list: async () => [],
+    },
     sendMail: async (_, url) => { verificationToken = url.split('#verifyEmail=')[1]; },
     apiFetch: async url => {
       const memberList = [{ tag: '#PPP', role: 'member' }, { tag: '#YYY', role: 'leader' }];
@@ -106,9 +112,13 @@ test('site usage requires the configured verified owner, even for clan leaders',
     return { status: res.status, cache: res.headers.get('cache-control'), data: await res.json() };
   };
   const register = email => call('/auth/register', { email, password: 'password only for test', isSiteAdmin: true });
+  assert.equal((await call('/auth/admin/collection')).status, 401);
+  assert.equal((await call('/auth/admin/collection', {})).status, 401);
+  assert.equal((await call('/auth/village/catalog')).status, 401);
   assert.equal((await call('/auth/admin/usage')).status, 401);
   await call('/auth/me');
   assert.equal((await register(adminEmail)).data.user.isSiteAdmin, false);
+  assert.equal((await call('/auth/admin/collection', {})).status, 403);
   assert.equal((await call('/auth/admin/usage')).status, 403);
   assert.equal(cookies.has('cc_skip_opens'), false);
   await call('/auth/verify-email', { token: verificationToken });
@@ -116,6 +126,9 @@ test('site usage requires the configured verified owner, even for clan leaders',
   cookies.delete('cc_skip_opens');
   await db.run('UPDATE users SET player=? WHERE email=?', '#PPP', adminEmail);
   assert.equal((await call('/auth/me')).data.user.isSiteAdmin, true);
+  assert.equal((await call('/auth/admin/collection')).data.state, 'ok');
+  assert.equal((await call('/auth/admin/collection', {})).status, 202);
+  assert.equal((await call('/disabled/admin/collection', {})).status, 403);
   assert.equal(cookies.has('cc_skip_opens'), true);
   assert.equal((await call('/auth/dashboard')).data.data.tag, '#QQQ');
   assert.equal((await db.one('SELECT COUNT(*) AS n FROM usage_accounts')).n, 0);
@@ -144,6 +157,10 @@ test('site usage requires the configured verified owner, even for clan leaders',
   assert.equal((await call('/auth/me')).data.user.isSiteAdmin, false);
   assert.equal((await call('/auth/dashboard')).data.isLeader, true);
   assert.equal((await call('/auth/admin/usage?isSiteAdmin=true')).status, 403);
+  assert.equal((await call('/auth/admin/collection')).status, 403);
+  assert.equal((await call('/auth/admin/collection', {})).status, 403);
+  assert.equal(manualRuns, 1);
+  assert.deepEqual((await call('/auth/village/catalog')).data.items, []);
   await call('/auth/logout', {});
   cookies.clear();
   await call('/auth/login', { email: adminEmail, password: 'password only for test' });

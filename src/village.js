@@ -13,6 +13,31 @@ const categories = {
   spells: 'spells',
 };
 const priorities = { 1000007: 1, 1000014: 2, 1000000: 3, 1000071: 4 };
+// Lápidas de combate de ambas aldeas y hierba del hechizo de crecimiento salvaje.
+// La lápida de Halloween (8000031) sí es coleccionable.
+export const battleRemains = new Set([8000009, 8000022, 8000023, 8000048, 8000114]);
+
+// Cada lista es una foto de la exportación. Ausente significa desconocida,
+// mientras que [] confirma que no hay objetos en esa sección.
+function readCollection(data) {
+  const collection = {};
+  for (const key of ['decos', 'obstacles', 'decos2', 'obstacles2']) {
+    const rows = data[key];
+    if (rows === undefined) continue;
+    if (!Array.isArray(rows) || rows.length > 1000) invalid('Lista inválida en ' + key + '.');
+    const counts = {};
+    for (const row of rows) {
+      const id = row?.data;
+      const count = row?.cnt === undefined ? 1 : row.cnt;
+      if (!Number.isSafeInteger(id) || id <= 0 || !Number.isSafeInteger(count) || count < 0 || count > 10000)
+        invalid('Registro inválido en ' + key + '.');
+      if (count && !battleRemains.has(id)) counts[id] = (counts[id] ?? 0) + count;
+    }
+    collection[key] = counts;
+  }
+  return collection;
+}
+
 export function planVillage(data, player, now = Date.now()) {
   if (!data || typeof data.tag !== 'string' || data.tag.trim().toUpperCase() !== player)
     invalid('El tag de la exportación debe coincidir con tu jugador vinculado.');
@@ -87,7 +112,7 @@ export function planVillage(data, player, now = Date.now()) {
   }
   if (timers.length > 16) invalid('Demasiados temporizadores en la exportación.');
   choices.sort((a, b) => a.priority - b.priority || a.lvl - b.lvl || a.name.localeCompare(b.name, 'es'));
-  return { importVersion, at, th, unknown, unnamed, expired, choices, timers };
+  return { importVersion, at, th, unknown, unnamed, expired, choices, timers, collection: readCollection(data) };
 }
 
 export function createVillage({ db, deliver, now = Date.now }) {
@@ -126,6 +151,11 @@ export function createVillage({ db, deliver, now = Date.now }) {
       // El JSON original no se guarda. Permitir reprocesar una vez una exportación
       // que el importador anterior guardó con registros sin interpretar.
       const repair = previous?.at === plan.at && !previous.importVersion && previous.unknown > 0;
+      if (previous?.at === plan.at && !repair && !previous.collection && Object.keys(plan.collection).length) {
+        await db.run('UPDATE villages SET summary=? WHERE user=?',
+          JSON.stringify({ ...previous, collection: plan.collection }), user.id);
+        return;
+      }
       if (previous?.at >= plan.at && !repair)
         invalid('Ya hay una exportación igual o más reciente. Copiá una nueva desde el juego.', 409);
       await db.run(
