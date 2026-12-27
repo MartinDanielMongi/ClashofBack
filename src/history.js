@@ -1,4 +1,6 @@
 import { analyzeWar } from './war.js';
+import { isDeepStrictEqual } from 'node:util';
+import { insertRows } from './database/batch.js';
 
 export function isoTime(value) {
   if (typeof value !== 'string') return null;
@@ -93,12 +95,11 @@ export function createHistoryStore({ db }) {
     );
   }
   async function syncStatus(clanTag, warnings) {
-    await track(clanTag);
+    const now = Date.now();
     await db.run(
-      'UPDATE tracked_clans SET last_sync=?,warnings=? WHERE clan_tag=?',
-      Date.now(),
-      JSON.stringify(warnings),
-      clanTag,
+      `INSERT INTO tracked_clans(clan_tag,created_at,last_sync,warnings) VALUES(?,?,?,?)
+       ON DUPLICATE KEY UPDATE last_sync=VALUES(last_sync),warnings=VALUES(warnings)`,
+      clanTag, now, now, JSON.stringify(warnings),
     );
   }
   function saveSnapshot({
@@ -177,11 +178,14 @@ export function createHistoryStore({ db }) {
             const oldCount = (old.clan.members ?? []).reduce((n, member) => n + (member.attacks ?? []).length, 0);
             if (coverage !== 'final' && attacks.length < oldCount) return { saved: false, id: previous.id };
           }
+          if (coverage === previous.coverage && (season == null || season === previous.season) &&
+              (round == null || round === previous.round_number) && (warTag == null || warTag === previous.war_tag) &&
+              isDeepStrictEqual(old, war)) return { saved: false, id: previous.id };
         }
         const now = Date.now(),
           analysis = coverage === 'summary' ? null : analyzeWar(war);
 
-        await db.run(
+        const written = await db.run(
           `INSERT INTO history_wars(clan_tag,kind,war_key,war_tag,season,round_number,opponent_tag,opponent_name,state,end_time,start_time,team_size,attack_limit,outcome,coverage,payload,first_seen,last_seen) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE war_tag=COALESCE(VALUES(war_tag),war_tag),season=COALESCE(VALUES(season),season),round_number=COALESCE(VALUES(round_number),round_number),opponent_name=VALUES(opponent_name),state=VALUES(state),end_time=VALUES(end_time),start_time=COALESCE(VALUES(start_time),start_time),team_size=VALUES(team_size),attack_limit=VALUES(attack_limit),outcome=VALUES(outcome),coverage=VALUES(coverage),payload=VALUES(payload),last_seen=VALUES(last_seen)`,
           clanTag,
           kind,
@@ -202,18 +206,22 @@ export function createHistoryStore({ db }) {
           now,
           now,
         );
-        const { id } = await db.one(
-          'SELECT id FROM history_wars WHERE clan_tag=? AND kind=? AND war_key=?',
-          clanTag,
-          kind,
-          key,
-        );
+        const inserted = !previous && written.affectedRows === 1 && written.insertId > 0;
+        let id = inserted ? written.insertId : previous?.id;
+        if (!id) {
+          // Otro proceso pudo insertar la guerra entre la lectura y el upsert.
+          const row = await db.one(
+            'SELECT id FROM history_wars WHERE clan_tag=? AND kind=? AND war_key=?', clanTag, kind, key,
+          );
+          id = row.id;
+        }
         if (analysis) {
-          await db.run('DELETE FROM history_members WHERE war_id=?', id);
-          await db.run('DELETE FROM history_attacks WHERE war_id=?', id);
-          for (const member of analysis.members)
-            await db.run(
-              'INSERT INTO history_members VALUES(?,?,?,?,?,?,?)',
+          if (!inserted) {
+            await db.run('DELETE FROM history_members WHERE war_id=?', id);
+            await db.run('DELETE FROM history_attacks WHERE war_id=?', id);
+          }
+          await insertRows(db, 'INSERT INTO history_members(war_id,tag,name,position,townhall,used,remaining)',
+            analysis.members.map((member) => [
               id,
               member.tag,
               member.name,
@@ -221,10 +229,9 @@ export function createHistoryStore({ db }) {
               member.townhallLevel ?? null,
               member.used,
               member.remaining,
-            );
-          for (const attack of analysis.attacks)
-            await db.run(
-              'INSERT INTO history_attacks VALUES(?,?,?,?,?,?,?,?)',
+            ]));
+          await insertRows(db, 'INSERT INTO history_attacks(war_id,attack_order,attacker_tag,defender_tag,defender_name,stars,destruction,duration)',
+            analysis.attacks.map((attack) => [
               id,
               attack.order,
               attack.attackerTag ??
@@ -234,19 +241,46 @@ export function createHistoryStore({ db }) {
               attack.stars,
               attack.destructionPercentage,
               attack.duration ?? null,
-            );
+            ]));
         }
         return { saved: true, id };
       },
       { retries: 4 },
     );
   }
+  async function recentLog(clanTag) {
+    const row = await db.one('SELECT recent_entries FROM history_log_sync WHERE clan_tag=?', clanTag);
+    return row ? JSON.parse(row.recent_entries) : [];
+  }
+  async function rememberLog(clanTag, entries) {
+    await db.run(
+      'INSERT INTO history_log_sync(clan_tag,recent_entries) VALUES(?,?) ON DUPLICATE KEY UPDATE recent_entries=VALUES(recent_entries)',
+      clanTag, JSON.stringify(entries),
+    );
+  }
+  async function finalRounds(clanTag, season) {
+    const rounds = new Map();
+    if (!season) return rounds;
+    const rows = await db.all(
+      `SELECT war_tag,round_number,payload FROM history_wars WHERE clan_tag=? AND kind='cwl'
+       AND season=? AND coverage='final' AND state='warEnded'`, clanTag, season,
+    );
+    for (const row of rows) {
+      const war = JSON.parse(row.payload);
+      // Un registro puede tener todos nuestros ataques y todavía carecer de defensas.
+      if ([war.clan, war.opponent].every((side) =>
+        side.members?.length === war.teamSize &&
+        side.members.reduce((sum, member) => sum + (member.attacks?.length ?? 0), 0) === side.attacks))
+        rounds.set(row.war_tag, { number: row.round_number, war });
+    }
+    return rounds;
+  }
   async function saveLeague(clanTag, result) {
     let saved = 0;
     if (result.mode !== 'live') return saved;
     for (const row of result.rounds ?? [])
       if (
-        row.data &&
+        row.data && !row.fromHistory &&
         (
           await saveSnapshot({
             clanTag,
@@ -407,6 +441,9 @@ export function createHistoryStore({ db }) {
   return {
     db,
     track,
+    recentLog,
+    rememberLog,
+    finalRounds,
     syncStatus,
     saveSnapshot,
     saveLeague,

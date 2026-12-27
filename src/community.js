@@ -1,5 +1,6 @@
 import { prizeBoards, recordDonations, starBoard } from './prizes.js';
 import { randomInt } from 'node:crypto';
+import { insertRows } from './database/batch.js';
 
 export function invalid(message, status = 400) {
   throw Object.assign(new Error(message), { status });
@@ -48,18 +49,18 @@ export function createCommunity({ db, history, now = Date.now }) {
     const at = now();
     await db.transaction(async (db) => {
       await recordDonations(db, clan, at);
-      const save = `INSERT INTO reputation VALUES(?,?,?,1,?,?)
+      const rows = [...roster].sort((a, b) => a.tag.localeCompare(b.tag)).map((m) => {
+        const count = Number.isSafeInteger(m.donations) && m.donations >= 0 ? m.donations : null;
+        return [clan.tag, m.tag, at, 1, count, count ?? 0];
+      });
+      await insertRows(db, 'INSERT INTO reputation(clan,tag,joined,present,counter,donated)', rows, `
     ON DUPLICATE KEY UPDATE
      joined=CASE WHEN present=0 THEN VALUES(joined) ELSE joined END,
      donated=donated+CASE WHEN VALUES(counter) IS NULL THEN 0
        WHEN VALUES(counter)<counter THEN VALUES(counter) ELSE VALUES(counter)-COALESCE(counter,0) END,
-     counter=COALESCE(VALUES(counter),counter),present=1`;
-      for (const m of [...roster].sort((a, b) => a.tag.localeCompare(b.tag))) {
-        const count = Number.isSafeInteger(m.donations) && m.donations >= 0 ? m.donations : null;
-        await db.run(save, clan.tag, m.tag, at, count, count ?? 0);
-      }
+     counter=COALESCE(VALUES(counter),counter),present=1`);
       await db.run(
-        'UPDATE reputation SET present=0 WHERE clan=? AND tag NOT IN (' + roster.map(() => '?').join(',') + ')',
+        'UPDATE reputation SET present=0 WHERE clan=? AND present=1 AND tag NOT IN (' + roster.map(() => '?').join(',') + ')',
         clan.tag,
         ...roster.map((m) => m.tag),
       );

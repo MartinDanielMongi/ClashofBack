@@ -11,6 +11,7 @@ import { promisify } from 'node:util';
 import { rateLimit } from 'express-rate-limit';
 import { createMailer } from './mail.js';
 import { supercellDenial } from './supercell-denial.js';
+import { createSupercellFetch } from './supercell-cache.js';
 import { createUsage } from './usage.js';
 import { createCollectionSync } from './collection-sync.js';
 import { createVillageProfile, villageRating, villageRewards } from './village-profile.js';
@@ -37,7 +38,7 @@ export function createAuth({
   db,
   collectionSync = createCollectionSync({ db }),
   adminEmail = process.env.ADMIN_EMAIL,
-  apiFetch = fetch,
+  apiFetch = createSupercellFetch(),
   sendMail,
   origin = process.env.APP_ORIGIN || 'http://127.0.0.1:5173',
   production = process.env.NODE_ENV === 'production',
@@ -192,13 +193,14 @@ export function createAuth({
       throw e;
     }
   }
-  async function coc(path, body) {
+  async function coc(path, body, cache = 'default') {
     if (!process.env.COC_API_TOKEN)
       throw fail(503, 'La verificación requiere configurar la API real. No está disponible en modo demo.');
     let response;
     try {
       response = await apiFetch('https://api.clashofclans.com/v1/' + path, {
         method: body ? 'POST' : 'GET',
+        cache,
         headers: { Authorization: 'Bearer ' + process.env.COC_API_TOKEN, 'Content-Type': 'application/json' },
         body: body ? JSON.stringify(body) : undefined,
         signal: AbortSignal.timeout(10000),
@@ -224,21 +226,26 @@ export function createAuth({
     return user;
   }
 
+  const freshRead = (path) => coc(path, undefined, 'reload');
   async function getPlayer(tag) {
-    const profile = await coc('players/' + encodeURIComponent(tag));
+    const profile = await freshRead('players/' + encodeURIComponent(tag));
     if (profile?.tag !== tag) throw fail(403, 'No se pudo confirmar la identidad del jugador.');
     return profile;
   }
 
   // El tag guardado permite programar capturas, pero jamás concede acceso.
-  async function access(req) {
+  async function access(req, { dashboard = false } = {}) {
     const user = await linkedUser(req);
     const profile = await getPlayer(user.player);
     const tag = profile.clan?.tag;
     let clan = null,
       member = null;
     if (tag) {
-      const current = await coc('clans/' + encodeURIComponent(tag));
+      const path = 'clans/' + encodeURIComponent(tag);
+      let current = dashboard ? await coc(path) : await freshRead(path);
+      if (dashboard && (!Array.isArray(current?.memberList) ||
+          !current.memberList.some((m) => m.tag === user.player && m.role === profile.role)))
+        current = await freshRead(path);
       if (current?.tag === tag && Array.isArray(current.memberList)) {
         member = current.memberList.find((m) => m.tag === user.player);
         if (member) clan = current;
@@ -264,7 +271,7 @@ export function createAuth({
     return context;
   }
 
-  const readRosters = createRosterReader(coc);
+  const readRosters = createRosterReader(coc, { cacheStats: false });
   const compare = createComparison(coc, readRosters);
   router.get(
     '/formation/:tag',
@@ -558,7 +565,7 @@ export function createAuth({
   router.get(
     '/dashboard',
     route(async (req, res) => {
-      const { user, profile, clan, role, isLeader } = await access(req);
+      const { user, profile, clan, role, isLeader } = await access(req, { dashboard: true });
       await recordUsage(req, res, user, { clanTag: clan?.tag });
       let standings = null;
       if (clan) {
@@ -643,7 +650,7 @@ export function createAuth({
         : undefined;
     if (configureFeeders && !Array.isArray(input.tags)) invalid('Faltan los tags de las canteras.');
     const feeders = boards
-      ? await feederRosters(db, clan.tag, coc, configureFeeders ? input.tags : undefined)
+      ? await feederRosters(db, clan.tag, method === 'GET' ? coc : freshRead, configureFeeders ? input.tags : undefined)
       : undefined;
     if (addingBase) await community.saveBase(clan.tag, input);
     else if (method === 'DELETE' && /^\/bases\/\d+$/.test(path)) await community.removeBase(clan.tag, id);
@@ -659,7 +666,7 @@ export function createAuth({
   });
 
   async function refreshRoster(tag) {
-    const clan = await coc('clans/' + encodeURIComponent(tag));
+    const clan = await freshRead('clans/' + encodeURIComponent(tag));
     if (clan.tag === tag && await community.observe(clan)) await villageProfile(clan);
   }
   function requireReminders() {

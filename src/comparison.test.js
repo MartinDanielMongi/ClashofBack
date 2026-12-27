@@ -4,6 +4,7 @@ import { createComparison, playerStats } from './comparison.js';
 import express from 'express';
 import { once } from 'node:events';
 import { createAuth } from './auth.js';
+import { createSupercellFetch } from './supercell-cache.js';
 
 function makeClan(letter, name, count = 16) {
   const tag = '#' + letter.repeat(3);
@@ -158,7 +159,9 @@ test('la formación requiere liderazgo vigente en ambos perfiles y nunca usa el 
   let queries = 0;
   const { router } = createAuth({
     db: { one: async () => user, run: async () => ({ affectedRows: 1 }) },
-    apiFetch: async (url) => ({ ok: true, json: () => read(url.split('/v1/')[1]) }),
+    apiFetch: createSupercellFetch({
+      fetchImpl: async (url) => ({ ok: true, json: () => read(url.split('/v1/')[1]) }),
+    }),
     historyStore: {
       async recentPerformance(tag, kind) {
         queries++;
@@ -210,11 +213,11 @@ test('el Explorador compara dos clanes externos sin consultar el perfil ni el cl
   const queries = [];
   const { router } = createAuth({
     db: { one: async () => user },
-    apiFetch: async url => {
+    apiFetch: createSupercellFetch({ fetchImpl: async url => {
       const path = url.split('/v1/')[1];
       queries.push(decodeURIComponent(path));
       return { ok: true, json: () => read(path) };
-    },
+    } }),
   });
   const app = express();
   app.use('/api/auth', router);
@@ -249,7 +252,8 @@ test('el Explorador compara dos clanes externos sin consultar el perfil ni el cl
   const reverse = await call('QQQ/PPP');
   assert.equal(reverse.status, 200);
   assert.deepEqual((await reverse.json()).away, data.home);
-  assert.equal(queries.length, 28);
+  // Al invertir los lados también se reutilizan ambos clanes, además de los 24 perfiles.
+  assert.equal(queries.length, 26);
 });
 
 test('el Explorador comprueba la membresía vigente y acepta miembros sin privilegios', async (t) => {

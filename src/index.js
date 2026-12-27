@@ -1,4 +1,5 @@
 import { supercellDenial } from './supercell-denial.js';
+import { createSupercellFetch } from './supercell-cache.js';
 import { createClanSearch, searchLimit } from './clan-search.js';
 import { seasonStart } from './prizes.js';
 import { openDatabase } from './database/connection.js';
@@ -18,6 +19,7 @@ const db = await openDatabase().catch((e) => {
 });
 if (process.env.RAILWAY_ENVIRONMENT_ID) app.set('trust proxy', 1);
 const history = createHistoryStore({ db });
+const apiFetch = createSupercellFetch();
 let auth;
 const linkedClans = async () =>
   (
@@ -25,11 +27,11 @@ const linkedClans = async () =>
       'SELECT DISTINCT clan FROM users WHERE verified=1 AND player IS NOT NULL AND clan IS NOT NULL',
     )
   ).map((row) => row.clan);
-const collector = createHistoryCollector({ history, listClans: linkedClans, archiveFetch: fetch });
+const collector = createHistoryCollector({ history, apiFetch, listClans: linkedClans, archiveFetch: fetch });
 const reminderStore = createReminderStore({ history });
-const reminderEngine = createReminderEngine({ history, store: reminderStore, listClans: linkedClans });
+const reminderEngine = createReminderEngine({ history, apiFetch, store: reminderStore, listClans: linkedClans });
 const collectionSync = createCollectionSync({ db });
-auth = createAuth({ db, historyStore: history, historyCollector: collector, reminderStore, reminderEngine, collectionSync });
+auth = createAuth({ db, apiFetch, historyStore: history, historyCollector: collector, reminderStore, reminderEngine, collectionSync });
 for (const tag of await linkedClans()) await history.track(tag);
 collector.start();
 reminderEngine.start();
@@ -56,8 +58,9 @@ checkCollection();
 setInterval(checkCollection, 60000).unref();
 app.get('/api/collection/images/:id.webp', collectionSync.serveImage);
 app.use('/api/auth', auth.router);
-app.get('/api/clans', searchLimit, createClanSearch());
-app.use('/api/clans', createCwlRouter({ onResult: async (tag, result) => await history.saveLeague(tag, result) }));
+app.get('/api/clans', searchLimit, createClanSearch({ apiFetch }));
+app.use('/api/clans', createCwlRouter({ sharedFetch: apiFetch, finalRounds: history.finalRounds,
+  onResult: (tag, result) => history.saveLeague(tag, result) }));
 app.get('/api/health', async (_, res) => {
   try {
     await db.one('SELECT 1');
@@ -81,7 +84,7 @@ app.get('/api/:kind/:tag', async (req, res) => {
           ? clan
           : { ...members[0], tag: normalized, expLevel: 214, warStars: 1250, clan: { name: clan.name } };
     else {
-      const upstream = await fetch(
+      const upstream = await apiFetch(
         'https://api.clashofclans.com/v1/' + kind + '/' + encodeURIComponent(normalized),
         { headers: { Authorization: 'Bearer ' + process.env.COC_API_TOKEN }, signal: AbortSignal.timeout(10000) },
       );
@@ -109,7 +112,7 @@ app.get('/api/clans/:tag/currentwar', async (req, res) => {
     const demo = !process.env.COC_API_TOKEN;
     let data = demoWar;
     if (!demo) {
-      const response = await fetch(
+      const response = await apiFetch(
         'https://api.clashofclans.com/v1/clans/' + encodeURIComponent(tag) + '/currentwar',
         { headers: { Authorization: 'Bearer ' + process.env.COC_API_TOKEN }, signal: AbortSignal.timeout(10000) },
       );

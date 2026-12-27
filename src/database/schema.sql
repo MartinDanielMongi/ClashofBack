@@ -50,6 +50,9 @@ CREATE TABLE IF NOT EXISTS village_alerts (
 CREATE TABLE IF NOT EXISTS tracked_clans (
  clan_tag VARCHAR(32) PRIMARY KEY,created_at BIGINT NOT NULL,last_sync BIGINT,warnings LONGTEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS history_log_sync (
+ clan_tag VARCHAR(32) PRIMARY KEY,recent_entries LONGTEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS history_wars (
  id BIGINT PRIMARY KEY AUTO_INCREMENT,clan_tag VARCHAR(32) NOT NULL,kind VARCHAR(16) NOT NULL,
  war_key VARCHAR(128) NOT NULL,war_tag VARCHAR(32),season VARCHAR(32),round_number INT,

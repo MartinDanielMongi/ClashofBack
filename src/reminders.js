@@ -1,6 +1,7 @@
 import { isoTime } from './history.js';
 import { analyzeWar } from './war.js';
 import { createDiscordReminders } from './discord-reminders.js';
+import { insertRows } from './database/batch.js';
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 export function normalizeWhatsAppPhone(value) {
@@ -138,22 +139,23 @@ export function createReminderStore({ history, now = Date.now }) {
       return;
     }
     const members = analyzeWar(war).pending;
-    const tags = new Set(members.map((member) => member.tag));
-    for (const old of await db.all('SELECT id,member_tag FROM war_reminders WHERE war_id=?', warRow.id))
-      if (!tags.has(old.member_tag))
-        await db.run("UPDATE war_reminders SET status='cancelled' WHERE id=?", old.id);
-    for (const member of members)
-      if (await contact(warRow.clan_tag, member.tag))
-        await db.run(
-          "INSERT INTO war_reminders(war_id,clan_tag,member_tag,member_name,clan_name,end_time,status,created_at) VALUES(?,?,?,?,?,?,'ready',?) ON DUPLICATE KEY UPDATE status='ready',member_name=VALUES(member_name),clan_name=VALUES(clan_name),end_time=VALUES(end_time)",
-          warRow.id,
-          warRow.clan_tag,
-          member.tag,
-          member.name,
-          war.clan.name,
-          end,
-          now(),
-        );
+    await db.transaction(async (tx) => {
+      const contacts = new Set((await tx.all(
+        'SELECT member_tag FROM reminder_contacts WHERE clan_tag=?', warRow.clan_tag,
+      )).map((row) => row.member_tag));
+      const ready = members.filter((m) => contacts.has(m.tag));
+      const except = ready.length ? ' AND member_tag NOT IN (' + ready.map(() => '?').join(',') + ')' : '';
+      await tx.run(
+        "UPDATE war_reminders SET status='cancelled' WHERE war_id=? AND status='ready'" + except,
+        warRow.id, ...ready.map((m) => m.tag),
+      );
+      const at = now();
+      await insertRows(tx,
+        'INSERT INTO war_reminders(war_id,clan_tag,member_tag,member_name,clan_name,end_time,status,created_at)',
+        ready.map((m) => [warRow.id, warRow.clan_tag, m.tag, m.name, war.clan.name, end, 'ready', at]),
+        " ON DUPLICATE KEY UPDATE status='ready',member_name=VALUES(member_name),clan_name=VALUES(clan_name),end_time=VALUES(end_time)",
+      );
+    }, { retries: 2 });
   }
   async function expire() {
     await db.run(
@@ -244,6 +246,7 @@ export function createReminderEngine({
     let response;
     try {
       response = await apiFetch('https://api.clashofclans.com/v1/' + path, {
+        cache: 'reload',
         headers: { Authorization: 'Bearer ' + token() },
         signal: AbortSignal.timeout(10000),
       });

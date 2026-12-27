@@ -98,11 +98,12 @@ function validateRoster(clan) {
   if (members.length < sizes[0]) throw fail(422, clan.name + ' necesita al menos 5 miembros para formar un equipo.');
 }
 
-export function createRosterReader(read) {
-  const cache = new Map();
+export function createRosterReader(read, { cacheStats = true } = {}) {
+  // Con el cliente compartido, conservar solo su vencimiento de perfiles.
+  const cache = cacheStats ? new Map() : null;
   let active = 0;
   async function stats(tag, clanTag, current) {
-    const cached = cache.get(tag);
+    const cached = cache?.get(tag);
     if (cached?.clanTag === clanTag && cached.until > Date.now()) return cached.stats;
     let profile;
     try {
@@ -117,9 +118,11 @@ export function createRosterReader(read) {
       ...playerStats(profile),
       warPreference: ['in', 'out'].includes(profile.warPreference) ? profile.warPreference : null,
     };
-    cache.delete(tag);
-    if (cache.size >= 500) cache.delete(cache.keys().next().value);
-    cache.set(tag, { clanTag, stats, until: Date.now() + 300000 });
+    if (cache) {
+      cache.delete(tag);
+      if (cache.size >= 500) cache.delete(cache.keys().next().value);
+      cache.set(tag, { clanTag, stats, until: Date.now() + 300000 });
+    }
     return stats;
   }
 

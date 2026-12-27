@@ -1,5 +1,6 @@
 import catalog from './catalog.json' with { type: 'json' };
 import { invalid, title } from './community.js';
+import { insertRows } from './database/batch.js';
 
 const day = 86400000;
 const importVersion = 2;
@@ -116,7 +117,7 @@ export function planVillage(data, player, now = Date.now()) {
 }
 
 export function createVillage({ db, deliver, now = Date.now }) {
-  const insert = 'INSERT INTO village_alerts(user,kind,name,due,source) VALUES(?,?,?,?,?)';
+  const insert = 'INSERT INTO village_alerts(user,kind,name,due,source)';
   async function list(user) {
     const v = await db.one('SELECT * FROM villages WHERE user=?', user);
     return {
@@ -164,7 +165,7 @@ export function createVillage({ db, deliver, now = Date.now }) {
         JSON.stringify(plan),
       );
       await db.run("DELETE FROM village_alerts WHERE user=? AND source='json'", user.id);
-      for (const timer of timers) await db.run(insert, user.id, timer.kind, timer.name, timer.due, 'json');
+      await insertRows(db, insert, timers.map((timer) => [user.id, timer.kind, timer.name, timer.due, 'json']));
     });
   }
   async function manual(user, { kind, name, due }) {
@@ -177,7 +178,7 @@ export function createVillage({ db, deliver, now = Date.now }) {
       invalid('Elegí una fecha futura dentro de los próximos 90 días.');
     if ((await db.one("SELECT COUNT(*) AS n FROM village_alerts WHERE user=? AND source='manual'", user)).n >= 30)
       invalid('Borrá alguna alerta manual antes de agregar otra.');
-    await db.run(insert, user, kind, title(name, 50), due, 'manual');
+    await insertRows(db, insert, [[user, kind, title(name, 50), due, 'manual']]);
   }
   async function remove(user, id) {
     if (!(await db.run('DELETE FROM village_alerts WHERE id=? AND user=?', id, user)).affectedRows)

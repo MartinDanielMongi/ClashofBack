@@ -6,6 +6,7 @@ import express from 'express';
 import { createHistoryStore } from './history.js';
 import { createReminderStore, createReminderEngine, normalizeWhatsAppPhone, reminderText } from './reminders.js';
 import { createAuth } from './auth.js';
+import { createSupercellFetch } from './supercell-cache.js';
 
 const clanTag = '#PPP';
 const webhook = 'https://discord.com/api/webhooks/123456789012345678/' + 'x'.repeat(68);
@@ -76,14 +77,14 @@ async function fixture(t, { remaining = 7200000, kind = 'normal', away = false, 
         type: 1, channel_id: '123456789012345670', guild_id: '123456789012345671',
       }) };
     },
-    apiFetch: async (url, options) => {
+    apiFetch: createSupercellFetch({ fetchImpl: async (url, options) => {
       requests++;
       assert.equal(options.headers.Authorization, 'Bearer test-only');
       if (fail) throw Error('Offline');
       const copy = structuredClone(war);
       if (away) [copy.clan, copy.opponent] = [copy.opponent, copy.clan];
       return { ok: true, json: async () => copy };
-    },
+    } }),
   });
   t.after(() => engine.stop());
   return {

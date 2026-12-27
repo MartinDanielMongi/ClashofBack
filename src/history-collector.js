@@ -1,5 +1,46 @@
 import { recoverWars } from './war-archive.js';
 import { loadCwl } from './cwl.js';
+import { isDeepStrictEqual } from 'node:util';
+import { isoTime } from './history.js';
+
+// El registro está ordenado del más reciente al más antiguo. Guardar la cabecera
+// solo después de procesar todas las páginas necesarias, nunca tras un error.
+async function syncLog(history, clanTag, read, warnings) {
+  const previous = await history.recentLog(clanTag);
+  const head = [];
+  const visited = new Set();
+  let cursor, saved = 0, remaining = 250;
+  for (let page = 0; page < 6 && remaining > 0; page++) {
+    const limit = !cursor && previous.length ? 10 : Math.min(50, remaining);
+    const log = await read('clans/' + encodeURIComponent(clanTag) + '/warlog?limit=' + limit +
+      (cursor ? '&after=' + encodeURIComponent(cursor) : ''));
+    if (!Array.isArray(log.items)) throw Error('El registro de resultados está incompleto.');
+    let overlap = false;
+    for (const entry of log.items.slice(0, remaining)) {
+      if (entry.clan?.tag !== clanTag || !isoTime(entry.endTime)) continue;
+      if (head.length < 10) head.push(entry);
+      const known = previous.find((item) => item.endTime === entry.endTime &&
+        item.opponent?.tag === entry.opponent?.tag);
+      if (known) overlap = true;
+      if (known && isDeepStrictEqual(known, entry)) continue;
+      if (overlap && !known && page > 0) continue;
+      if (!entry.opponent?.tag || !entry.result || entry.type === 'cwl' || entry.isCwl) continue;
+      const result = await history.saveSnapshot({ clanTag, kind: 'normal', war: entry, summary: true });
+      if (result.saved) saved++;
+    }
+    cursor = log.paging?.cursors?.after;
+    if (overlap || !cursor) break;
+    if (visited.has(cursor)) throw Error('El registro devolvió una página repetida.');
+    visited.add(cursor);
+    remaining -= limit;
+    if (remaining <= 0) warnings.push({
+      source: 'Resultados anteriores',
+      message: 'Se importaron hasta 250 resultados recientes; se alcanzó el límite de paginación.',
+    });
+  }
+  if (head.length && !isDeepStrictEqual(head, previous)) await history.rememberLog(clanTag, head);
+  return saved;
+}
 
 export function createHistoryCollector({
   history,
@@ -15,10 +56,11 @@ export function createHistoryCollector({
   let timer,
     starting,
     running = false;
-  async function read(path) {
+  async function request(path, refresh = false) {
     let response;
     try {
       response = await apiFetch('https://api.clashofclans.com/v1/' + path, {
+        cache: refresh ? 'reload' : 'default',
         headers: { Authorization: 'Bearer ' + token() },
         signal: AbortSignal.timeout(10000),
       });
@@ -46,8 +88,8 @@ export function createHistoryCollector({
     if (!token()) return { skipped: true, message: 'La captura histórica requiere la API real.' };
     attempts.set(clanTag, Date.now());
     const task = (async () => {
-      await history.track(clanTag);
       const warnings = [];
+      const read = (path, refresh = false) => request(path, force || refresh);
       const jobs = [
         [
           'Guerra normal',
@@ -59,42 +101,10 @@ export function createHistoryCollector({
         [
           'Resultados anteriores',
           async () => {
-            let cursor = null,
-              saved = 0;
-            const visited = new Set();
-            for (let page = 0; page < 5; page++) {
-              const log = await read(
-                'clans/' +
-                  encodeURIComponent(clanTag) +
-                  '/warlog?limit=50' +
-                  (cursor ? '&after=' + encodeURIComponent(cursor) : ''),
-              );
-              if (!Array.isArray(log.items)) throw Error('El registro de resultados está incompleto.');
-              for (const entry of log.items)
-                if (entry.opponent?.tag && entry.result && entry.type !== 'cwl' && !entry.isCwl)
-                  if (
-                    (
-                      await history.saveSnapshot({
-                        clanTag,
-                        kind: 'normal',
-                        war: entry,
-                        summary: true,
-                        mode: 'live',
-                      })
-                    ).saved
-                  )
-                    saved++;
-              cursor = log.paging?.cursors?.after;
-              if (!cursor || visited.has(cursor)) break;
-              visited.add(cursor);
-              if (page === 4)
-                warnings.push({
-                  source: 'Resultados anteriores',
-                  message: 'Se importaron hasta 250 resultados recientes; se alcanzó el límite de paginación.',
-                });
-            }
+            const scanArchive = archiveFetch && (force || Date.now() - (archiveAttempts.get(clanTag) ?? 0) >= 3600000);
+            let saved = await syncLog(history, clanTag, (path) => read(path, scanArchive), warnings);
             // Consultar el archivo solo para clanes con registro público confirmado en esta lectura.
-            if (archiveFetch && (force || Date.now() - (archiveAttempts.get(clanTag) ?? 0) >= 3600000)) {
+            if (scanArchive) {
               archiveAttempts.set(clanTag, Date.now());
               try {
                 saved += await recoverWars(history, clanTag, archiveFetch);
@@ -111,7 +121,7 @@ export function createHistoryCollector({
         [
           'CWL',
           async () => {
-            const result = { mode: 'live', ...(await loadCwl(clanTag, read)) };
+            const result = { mode: 'live', ...(await loadCwl(clanTag, read, history.finalRounds)) };
             let saved = await history.saveLeague(clanTag, result);
             if (result.incomplete) warnings.push({ source: 'CWL', message: result.message });
             const seen = new Set(result.rounds.filter((row) => row.data).map((row) => row.warTag));
