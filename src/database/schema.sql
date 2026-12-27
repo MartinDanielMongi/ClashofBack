@@ -106,6 +106,13 @@ CREATE TABLE IF NOT EXISTS usage_accounts (
 CREATE TABLE IF NOT EXISTS usage_clans (
  day_id INT NOT NULL, clan_tag VARCHAR(32) NOT NULL, PRIMARY KEY(day_id,clan_tag)
 );
+CREATE TABLE IF NOT EXISTS village_ranks (
+ clan VARCHAR(32) NOT NULL, day_id INT NOT NULL, positions LONGTEXT NOT NULL, PRIMARY KEY(clan,day_id)
+);
+CREATE TABLE IF NOT EXISTS village_badges (
+ clan VARCHAR(32) NOT NULL, tag VARCHAR(32) NOT NULL, streak INT NOT NULL, resisted INT NOT NULL,
+ gifts INT NOT NULL, tenure INT NOT NULL, perfect INT NOT NULL, PRIMARY KEY(clan,tag)
+);
 CREATE TABLE IF NOT EXISTS dark_of_clans_migrations (
  migration_id VARCHAR(100) PRIMARY KEY, applied_at BIGINT NOT NULL, details TEXT NOT NULL
 );

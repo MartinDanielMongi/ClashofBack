@@ -34,7 +34,7 @@ function summarizeDefense(rows) {
   };
 }
 
-export function recommendFormation(roster, rows) {
+export function groupWarPerformance(rows) {
   const results = new Map();
   const fields = ['attacks', 'opportunities', 'stars', 'destruction', 'triples'];
   for (const row of rows) {
@@ -57,11 +57,20 @@ export function recommendFormation(roster, rows) {
     results.set(row.tag, entry);
   }
 
+  for (const record of results.values()) {
+    record.performance = record.opportunities ? performance(record) : null;
+    record.defense = summarizeDefense(record.defenses);
+  }
+  return results;
+}
+
+export function recommendFormation(roster, rows) {
+  const results = groupWarPerformance(rows);
   const samples = roster.map((m) => results.get(m.tag)).filter((m) => m?.opportunities);
   const baseline = samples.length
-    ? samples.reduce((sum, m) => sum + performance(m), 0) / samples.length
+    ? samples.reduce((sum, m) => sum + m.performance, 0) / samples.length
     : null;
-  const defenses = new Map(roster.map(({ tag }) => [tag, summarizeDefense(results.get(tag)?.defenses ?? [])]));
+  const defenses = new Map(roster.map(({ tag }) => [tag, results.get(tag)?.defense ?? summarizeDefense([])]));
   const observed = [...defenses.values()].filter(d => d.wars);
   const defenseBaseline = observed.length
     ? observed.reduce((sum, d) => sum + d.score * d.wars, 0) / observed.reduce((n, d) => n + d.wars, 0)
@@ -72,7 +81,7 @@ export function recommendFormation(roster, rows) {
     // Con pocas oportunidades, acercar el rendimiento a la media del clan.
     // Una aldea nueva no debe figurar como si hubiese fallado sus ataques.
     const weight = Math.min(1, opportunities / 6);
-    const recent = opportunities ? performance(record) : null;
+    const recent = record?.performance ?? null;
     const adjusted = recent === null ? baseline : weight * recent + (1 - weight) * baseline;
     const baseScore = adjusted === null ? score : (score + adjusted) / 2;
     const defense = defenses.get(tag);

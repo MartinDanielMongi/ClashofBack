@@ -12,6 +12,7 @@ import { rateLimit } from 'express-rate-limit';
 import { createMailer } from './mail.js';
 import { supercellDenial } from './supercell-denial.js';
 import { createUsage } from './usage.js';
+import { createVillageProfile } from './village-profile.js';
 
 const scrypt = promisify(derive);
 const hash = (value) => createHash('sha256').update(value).digest('hex');
@@ -21,6 +22,11 @@ const emailValue = (value) => (typeof value === 'string' ? value.trim().toLowerC
 const validEmail = (value) => value.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
 const validPassword = (value) => typeof value === 'string' && value.length >= 12 && value.length <= 128;
 const validToken = (value) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+function achievementValue(achievements, name) {
+  const value = achievements?.find((achievement) => achievement.name === name)?.value;
+  return Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
 async function passwordHash(password) {
   const salt = randomBytes(16).toString('hex');
   return salt + ':' + (await scrypt(password, salt, 64)).toString('hex');
@@ -45,6 +51,7 @@ export function createAuth({
   const mailer = createMailer();
   const send = sendMail ?? mailer.sendAccountEmail;
   const community = createCommunity({ db, history: historyStore });
+  const villageProfile = createVillageProfile({ db, community, history: historyStore });
   const village = createVillage({ db, deliver: mailer.deliver });
   const usage = createUsage(db);
   const ownerEmail = emailValue(adminEmail);
@@ -534,8 +541,16 @@ export function createAuth({
     route(async (req, res) => {
       const { user, profile, clan, role, isLeader } = await access(req);
       await recordUsage(req, res, user, { clanTag: clan?.tag });
+      let standings = null;
       if (clan) {
-        await community.observe(clan);
+        const observed = await community.observe(clan);
+        if (observed && req.query.village === '1') {
+          try {
+            standings = await villageProfile(clan, user.player);
+          } catch (err) {
+            console.warn('No se pudieron calcular los puestos de la aldea.', err.code ?? err.name);
+          }
+        }
         if (historyStore) {
           await historyStore.track(clan.tag);
           if (historyCollector) void historyCollector.sync(clan.tag).catch(() => {});
@@ -543,11 +558,17 @@ export function createAuth({
       }
       const { tag, name, townHallLevel, expLevel, trophies, warStars, bestTrophies,
         attackWins, defenseWins, donations, donationsReceived } = profile;
+      const league = profile.leagueTier?.name ? profile.leagueTier : profile.league;
+      const leagueIcons = league?.iconUrls ?? profile.league?.iconUrls;
       res.json({
         mode: 'live',
+        standings,
         player: {
           tag, name, townHallLevel, expLevel, trophies, warStars, bestTrophies,
+          league: league?.name ? { name: league.name, icon: leagueIcons?.small ?? leagueIcons?.tiny ?? leagueIcons?.medium } : null,
           attackWins, defenseWins, donations, donationsReceived,
+          lifetimeAttackWins: achievementValue(profile.achievements, 'Conqueror'),
+          lifetimeDefenseWins: achievementValue(profile.achievements, 'Unbreakable'),
           heroes: (profile.heroes ?? []).filter(h => h.village === 'home')
             .map(({ name, level, maxLevel }) => ({ name, level, maxLevel })),
         },
@@ -617,7 +638,7 @@ export function createAuth({
 
   async function refreshRoster(tag) {
     const clan = await coc('clans/' + encodeURIComponent(tag));
-    if (clan.tag === tag) await community.observe(clan);
+    if (clan.tag === tag && await community.observe(clan)) await villageProfile(clan);
   }
   function requireReminders() {
     if (!reminderStore || !reminderEngine) throw fail(503, 'Los recordatorios no están disponibles.');

@@ -356,6 +356,15 @@ export function createHistoryStore({ db }) {
       memberTag,
     );
   }
+  async function reputationTotals(clanTag) {
+    return db.all(
+      `SELECT a.attacker_tag AS tag, COUNT(*) AS attacks, SUM(a.stars=3) AS triples
+       FROM history_attacks a JOIN history_wars w ON w.id=a.war_id
+       WHERE w.clan_tag=? AND w.coverage='final' AND w.state='warEnded'
+       GROUP BY a.attacker_tag`,
+      clanTag,
+    );
+  }
   async function recentPerformance(clanTag, kind) {
     const q = where(clanTag, { kind });
     // La captura conserva los niveles de ambos equipos en la fecha de la guerra.
@@ -371,7 +380,7 @@ export function createHistoryStore({ db }) {
       const defenses = defensesByMember(clan, opponent);
       return clan.members.map(member => {
         const townHall = warTownHall(member);
-        const attacks = member.attacks ?? [];
+        const attacks = [...(member.attacks ?? [])].sort((a, b) => a.order - b.order);
         return {
           warId: id, tag: member.tag, opportunities: attack_limit, attacks: attacks.length,
           defense: defenses.get(member.tag) ?? null,
@@ -404,6 +413,7 @@ export function createHistoryStore({ db }) {
     query,
     detail,
     timeline,
+    reputationTotals,
     recentPerformance,
     pendingCwl,
     tracked: async () =>

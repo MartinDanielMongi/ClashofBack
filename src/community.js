@@ -69,10 +69,17 @@ export function createCommunity({ db, history, now = Date.now }) {
 
   async function ranking(clan) {
     if (!(await observe(clan))) invalid('La lista de miembros está incompleta. Actualizá el panel.', 503);
+    return observedRanking(clan);
+  }
+
+  async function observedRanking(clan) {
     const records = new Map(
       (await db.all('SELECT * FROM reputation WHERE clan=? AND present=1', clan.tag)).map((r) => [r.tag, r]),
     );
-    const wars = new Map(((await history?.query(clan.tag))?.members ?? []).map((m) => [m.tag, m]));
+    const totals = history?.reputationTotals
+      ? await history.reputationTotals(clan.tag)
+      : (await history?.query(clan.tag))?.members ?? [];
+    const wars = new Map(totals.map((m) => [m.tag, m]));
     return clan.memberList
       .map(({ name, tag }) => {
         const { joined, donated } = records.get(tag);
@@ -204,5 +211,5 @@ export function createCommunity({ db, history, now = Date.now }) {
       }),
     };
   }
-  return { observe, ranking, boards, saveBase, removeBase, draw, delivered, list };
+  return { observe, ranking, observedRanking, boards, saveBase, removeBase, draw, delivered, list };
 }

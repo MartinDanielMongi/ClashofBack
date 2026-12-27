@@ -13,6 +13,7 @@ test('el panel usa el clan actual del jugador verificado y protege la sesión', 
     rosterRole = 'leader',
     available = true;
   const paths = [];
+  let achievements;
   const { router, db } = createAuth({
     db: await testDatabase(),
     sendMail: async () => {},
@@ -21,7 +22,9 @@ test('el panel usa el clan actual del jugador verificado y protege la sesión', 
       assert.equal(options.headers.Authorization, 'Bearer test-only-key');
       if (!available) throw Error('offline');
       const data = url.includes('/players/')
-        ? { tag: '#PPP', role, clan: currentClan ? { tag: currentClan } : undefined }
+        ? { tag: '#PPP', role, clan: currentClan ? { tag: currentClan } : undefined,
+            achievements, attackWins: 0, defenseWins: 3, trophies: 0, bestTrophies: 4361, warStars: 2519,
+            leagueTier: { name: 'Legend', iconUrls: { small: 'league.png' } } }
         : {
             tag: currentClan,
             name: 'Clan actual',
@@ -88,6 +91,32 @@ test('el panel usa el clan actual del jugador verificado y protege la sesión', 
       assert.ok(paths[1].endsWith('/clans/%23QQQ'));
       assert.equal((await db.one('SELECT clan FROM users WHERE id=1')).clan, '#QQQ');
       assert.equal(JSON.stringify(result.body).includes('test-only-key'), false);
+    });
+    await t.test('Mi aldea solo devuelve los puestos propios con el emblema de liga', async () => {
+      const result = await get('dashboard?village=1&tag=%23YYY');
+      assert.equal(result.body.player.lifetimeAttackWins, null);
+      assert.equal(result.body.player.lifetimeDefenseWins, null);
+      assert.deepEqual(result.body.player.league, { name: 'Legend', icon: 'league.png' });
+      assert.deepEqual(result.body.standings.ranks.donations, { rank: 1, value: 120, total: 2, change: null });
+      assert.equal(result.body.standings.ranks.offense, null);
+      assert.equal(result.body.standings.badges.length, 5);
+    });
+    await t.test('Mi aldea distingue las victorias históricas de los contadores actuales', async () => {
+      achievements = [
+        { name: 'Unbreakable', value: 3205, target: 500 },
+        { name: 'Conqueror', value: 8042, target: 5000 },
+      ];
+      const { player } = (await get('dashboard?village=1')).body;
+      assert.equal(player.lifetimeAttackWins, 8042);
+      assert.equal(player.lifetimeDefenseWins, 3205);
+      assert.equal(player.attackWins, 0);
+      assert.equal(player.defenseWins, 3);
+      assert.equal(player.bestTrophies, 4361);
+      assert.equal(player.warStars, 2519);
+      achievements = [{ name: 'Conqueror', value: 0 }];
+      const partial = (await get('dashboard?village=1')).body.player;
+      assert.equal(partial.lifetimeAttackWins, 0);
+      assert.equal(partial.lifetimeDefenseWins, null);
     });
     await t.test('una sesión restaurada abre el panel sin pedir un tag', async () => {
       assert.equal((await get('me')).body.user.playerTag, '#PPP');

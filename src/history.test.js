@@ -105,6 +105,7 @@ test('la formación compara los ayuntamientos de la guerra por tag, incluidos lo
   war.opponent.members[0].townhallLevel = 17;
   war.opponent.members.unshift({ tag: '#QYY', townHallLevel: 14 });
   attacker.attacks.push({ ...attacker.attacks[0], order: 2, defenderTag: '#QYY', stars: 2, destructionPercentage: 75 });
+    attacker.attacks.reverse();
   war.clan.attacks = 2;
   await h.saveSnapshot(input(war));
   const cwl = sampleWar();
@@ -116,6 +117,8 @@ test('la formación compara los ayuntamientos de la guerra por tag, incluidos lo
     { stars: 3, difference: 1 }, { stars: 2, difference: -2 },
   ]);
   assert.deepEqual(normal.find(r => r.tag === '#PYY').targets, []);
+    const totals = await h.reputationTotals(tag);
+    assert.deepEqual(totals, [{ tag: '#PYP', attacks: 3, triples: 2 }]);
   const league = await h.recentPerformance(tag, 'cwl');
   assert.deepEqual(league.find(r => r.tag === '#PYP').targets, [{ stars: 3, difference: -1 }]);
   assert.equal((await h.query(tag)).members.find(m => m.tag === '#PYP').stars, 8);
