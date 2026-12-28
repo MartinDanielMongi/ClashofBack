@@ -31,7 +31,8 @@ function readSQLite(dir) {
   if (!rows.has('reminder_templates')) rows.set('reminder_templates', []);
   for (const table of ['discord_channels', 'discord_members', 'discord_alerts', 'usage_opens', 'usage_accounts', 'usage_clans',
     'village_ranks', 'village_badges', 'village_scores', 'collection_items', 'collection_base_metadata', 'collection_sync',
-    'history_log_sync'])
+    'history_log_sync', 'security_key_check', 'admin_mfa', 'admin_challenges', 'admin_sessions', 'security_events',
+    'protected_contacts', 'protected_channels'])
     if (!rows.has(table)) rows.set(table, []);
   return rows;
 }

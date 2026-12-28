@@ -1,4 +1,5 @@
 import { isoTime } from './history.js';
+import { phoneContext } from './vault.js';
 import { analyzeWar } from './war.js';
 import { createDiscordReminders } from './discord-reminders.js';
 import { insertRows } from './database/batch.js';
@@ -77,11 +78,15 @@ export function createReminderStore({ history, now = Date.now }) {
     return { text, defaultText, partialText, maxLength };
   }
   async function contact(tag, member) {
-    return await db.one(
-      'SELECT member_tag AS tag,phone FROM reminder_contacts WHERE clan_tag=? AND member_tag=?',
+    const row = await db.one(
+      'SELECT member_tag AS tag,phone FROM protected_contacts WHERE clan_tag=? AND member_tag=?',
       tag,
       member,
     );
+    return row && revealContact(tag, row);
+  }
+  function revealContact(tag, row) {
+    return { tag: row.tag, phone: db.vault.open(phoneContext(tag, row.tag), row.phone) };
   }
   async function saveContact(tag, member, phone) {
     const normalized = normalizeWhatsAppPhone(phone);
@@ -89,15 +94,15 @@ export function createReminderStore({ history, now = Date.now }) {
       throw fail(400, 'Ingresá un teléfono válido con código de país, o un celular argentino con código de área.');
     await ensure(tag);
     await db.run(
-      'INSERT INTO reminder_contacts VALUES(?,?,?,?) ON DUPLICATE KEY UPDATE phone=VALUES(phone),updated_at=VALUES(updated_at)',
+      'INSERT INTO protected_contacts VALUES(?,?,?,?) ON DUPLICATE KEY UPDATE phone=VALUES(phone),updated_at=VALUES(updated_at)',
       tag,
       member,
-      normalized,
+      db.vault.seal(phoneContext(tag, member), normalized),
       now(),
     );
   }
   async function removeContact(tag, member) {
-    await db.run('DELETE FROM reminder_contacts WHERE clan_tag=? AND member_tag=?', tag, member);
+    await db.run('DELETE FROM protected_contacts WHERE clan_tag=? AND member_tag=?', tag, member);
     await db.run(
       "UPDATE war_reminders SET status='cancelled' WHERE clan_tag=? AND member_tag=? AND status='ready'",
       tag,
@@ -118,7 +123,7 @@ export function createReminderStore({ history, now = Date.now }) {
          AND (w.state='inWar' OR (w.state='preparation' AND w.start_time<=?))
          AND EXISTS (
            SELECT 1 FROM history_members m
-           JOIN reminder_contacts c ON c.member_tag=m.tag
+           JOIN protected_contacts c ON c.member_tag=m.tag
            WHERE m.war_id=w.id AND m.remaining>0 AND c.clan_tag=w.clan_tag ${missing}
          )
        ORDER BY w.end_time`,
@@ -141,7 +146,7 @@ export function createReminderStore({ history, now = Date.now }) {
     const members = analyzeWar(war).pending;
     await db.transaction(async (tx) => {
       const contacts = new Set((await tx.all(
-        'SELECT member_tag FROM reminder_contacts WHERE clan_tag=?', warRow.clan_tag,
+        'SELECT member_tag FROM protected_contacts WHERE clan_tag=?', warRow.clan_tag,
       )).map((row) => row.member_tag));
       const ready = members.filter((m) => contacts.has(m.tag));
       const except = ready.length ? ' AND member_tag NOT IN (' + ready.map(() => '?').join(',') + ')' : '';
@@ -172,7 +177,7 @@ export function createReminderStore({ history, now = Date.now }) {
               m.used AS attacksUsed, m.remaining AS attacksLeft, w.attack_limit AS attackLimit,
               r.id, r.last_opened AS lastOpened, r.clan_name AS clanName
        FROM history_wars w JOIN history_members m ON m.war_id=w.id
-       LEFT JOIN reminder_contacts c ON c.clan_tag=w.clan_tag AND c.member_tag=m.tag
+       LEFT JOIN protected_contacts c ON c.clan_tag=w.clan_tag AND c.member_tag=m.tag
        LEFT JOIN war_reminders r ON r.war_id=w.id AND r.member_tag=c.member_tag AND r.status='ready'
        WHERE w.clan_tag=? AND w.state='inWar' AND w.end_time>? AND m.remaining>0
        ORDER BY w.end_time,m.name`,
@@ -182,10 +187,10 @@ export function createReminderStore({ history, now = Date.now }) {
     return {
       settings: await settings(tag),
       template: await getTemplate(tag),
-      contacts: await db.all(
-        'SELECT member_tag AS tag,phone FROM reminder_contacts WHERE clan_tag=? ORDER BY member_tag',
+      contacts: (await db.all(
+        'SELECT member_tag AS tag,phone FROM protected_contacts WHERE clan_tag=? ORDER BY member_tag',
         tag,
-      ),
+      )).map(row => revealContact(tag, row)),
       reminders: pending.filter(row => row.id != null),
       preview: pending.filter(row => row.id == null),
     };

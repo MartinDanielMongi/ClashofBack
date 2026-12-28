@@ -1,3 +1,4 @@
+import { TOTP } from 'otpauth';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import express from 'express';
@@ -71,7 +72,7 @@ test('site usage requires the configured verified owner, even for clan leaders',
     if (oldToken === undefined) delete process.env.COC_API_TOKEN;
     else process.env.COC_API_TOKEN = oldToken;
   });
-  let verificationToken;
+  let verificationToken, enrollmentCode;
   let manualRuns = 0;
   const options = {
     db, origin,
@@ -81,6 +82,7 @@ test('site usage requires the configured verified owner, even for clan leaders',
       list: async () => [],
     },
     sendMail: async (_, url) => { verificationToken = url.split('#verifyEmail=')[1]; },
+    sendAdminCode: async (_, code) => { enrollmentCode = code; },
     apiFetch: async url => {
       const memberList = [{ tag: '#PPP', role: 'member' }, { tag: '#YYY', role: 'leader' }];
       const player = memberList.find(m => url.endsWith(encodeURIComponent(m.tag)));
@@ -123,6 +125,16 @@ test('site usage requires the configured verified owner, even for clan leaders',
   assert.equal(cookies.has('cc_skip_opens'), false);
   await call('/auth/verify-email', { token: verificationToken });
   assert.equal(cookies.get('cc_skip_opens'), 'cc_skip_opens=1');
+  const credentials = { email: adminEmail, password: 'password only for test' };
+  const first = (await call('/auth/login', credentials)).data.mfa;
+  assert.equal(first.step, 'email');
+  assert.equal((await call('/auth/admin/usage')).status, 401);
+  const { setup } = (await call('/auth/mfa', { challenge: first.challenge, code: enrollmentCode })).data;
+  const authenticator = new TOTP({ secret: setup.secret });
+  const proof = { challenge: first.challenge, code: authenticator.generate() };
+  assert.equal((await call('/auth/mfa', proof)).status, 200);
+  assert.equal((await call('/auth/mfa', proof)).status, 410);
+  assert.equal((await call('/auth/admin/security')).data.codes, 8);
   cookies.delete('cc_skip_opens');
   await db.run('UPDATE users SET player=? WHERE email=?', '#PPP', adminEmail);
   assert.equal((await call('/auth/me')).data.user.isSiteAdmin, true);
@@ -157,13 +169,22 @@ test('site usage requires the configured verified owner, even for clan leaders',
   assert.equal((await call('/auth/me')).data.user.isSiteAdmin, false);
   assert.equal((await call('/auth/dashboard')).data.isLeader, true);
   assert.equal((await call('/auth/admin/usage?isSiteAdmin=true')).status, 403);
+  assert.equal((await call('/auth/admin/security')).status, 403);
+  assert.equal((await call('/auth/admin/security/revoke', {})).status, 403);
   assert.equal((await call('/auth/admin/collection')).status, 403);
   assert.equal((await call('/auth/admin/collection', {})).status, 403);
   assert.equal(manualRuns, 1);
   assert.deepEqual((await call('/auth/village/catalog')).data.items, []);
   await call('/auth/logout', {});
   cookies.clear();
-  await call('/auth/login', { email: adminEmail, password: 'password only for test' });
+  const second = (await call('/auth/login', credentials)).data.mfa;
+  assert.equal(second.step, 'verify');
+  const challenge = second.challenge;
+  assert.equal((await call('/auth/mfa', { challenge, code: proof.code })).status, 401);
+  const replacement = (await call('/auth/mfa', { challenge, code: setup.codes[0] })).data.setup;
+  assert.notEqual(replacement.secret, setup.secret);
+  const code = new TOTP({ secret: replacement.secret }).generate();
+  assert.equal((await call('/auth/mfa', { challenge, code })).status, 200);
   assert.equal(cookies.has('cc_skip_opens'), true);
   const after = (await call('/auth/admin/usage')).data;
   assert.equal(after.accounts, 1);
@@ -171,5 +192,20 @@ test('site usage requires the configured verified owner, even for clan leaders',
   assert.equal(after.clans, 1);
   assert.equal(after.registered, 2);
   assert.equal(after.linked, 2);
+  const original = cookies.get('cc_session');
+  cookies.clear();
+  const login = (await call('/auth/login', credentials)).data.mfa;
+  assert.equal(login.step, 'verify');
+  assert.equal((await call('/auth/admin/security')).status, 401);
+  const nextCode = new TOTP({ secret: replacement.secret }).generate({ timestamp: Date.now() + 30000 });
+  assert.equal((await call('/auth/mfa', { challenge: login.challenge, code: nextCode })).status, 200);
+  const panel = (await call('/auth/admin/security')).data;
+  assert.equal(panel.sessions, 2);
+  assert.ok(panel.alerts > 0);
+  assert.equal(JSON.stringify(panel).includes(replacement.secret), false);
+  assert.equal((await call('/auth/admin/security/revoke', {})).status, 200);
+  assert.equal((await call('/auth/admin/security')).data.sessions, 1);
+  cookies.set('cc_session', original);
+  assert.equal((await call('/auth/admin/security')).status, 401);
   assert.equal((await db.one('SELECT country FROM usage_accounts WHERE account_id=(SELECT id FROM users WHERE email=?)', adminEmail)).country, 'US');
 });

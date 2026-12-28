@@ -18,7 +18,9 @@
   "dependencies": {
     "express": "^5.1.0",
     "express-rate-limit": "^8.7.6",
+    "helmet": "^9.0.0",
     "mysql2": "^3.15.3",
-    "nodemailer": "^10.6.8"
+    "nodemailer": "^10.6.8",
+    "otpauth": "^9.6.0"
   }
 }

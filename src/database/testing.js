@@ -1,4 +1,8 @@
 import { openDatabase, tables } from './connection.js';
+import { randomBytes } from 'node:crypto';
+import { createVault } from '../vault.js';
+
+const testVault = createVault(randomBytes(32).toString('base64'));
 
 // Las pruebas se ejecutan en serie y exclusivamente con una conexión de pruebas.
 export async function testDatabase(reset = true) {
@@ -13,6 +17,7 @@ export async function testDatabase(reset = true) {
     throw Error('Se requiere una base de pruebas independiente con nombre terminado en test.');
   }
   const db = await openDatabase(url);
+  db.vault = testVault;
   try {
     if (reset)
       await db.transaction(async (tx) => {

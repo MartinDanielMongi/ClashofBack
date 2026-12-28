@@ -12,6 +12,8 @@ import { rateLimit } from 'express-rate-limit';
 import { createMailer } from './mail.js';
 import { supercellDenial } from './supercell-denial.js';
 import { createSupercellFetch } from './supercell-cache.js';
+import { createSecurity } from './security.js';
+import { createAdminMfa } from './admin-mfa.js';
 import { createUsage } from './usage.js';
 import { createCollectionSync } from './collection-sync.js';
 import { createVillageProfile, villageRating, villageRewards } from './village-profile.js';
@@ -29,13 +31,25 @@ function achievementValue(achievements, name) {
   return Number.isSafeInteger(value) && value >= 0 ? value : null;
 }
 
+// scrypt v2. Se conservan los parámetros históricos sólo para comprobar hashes previos.
+const passwordOptions = { N: 32768, r: 8, p: 3, maxmem: 64 * 1024 * 1024 };
 async function passwordHash(password) {
   const salt = randomBytes(16).toString('hex');
-  return salt + ':' + (await scrypt(password, salt, 64)).toString('hex');
+  return 'v2:' + salt + ':' + (await scrypt(password, salt, 64, passwordOptions)).toString('hex');
+}
+
+async function checkPassword(password, stored) {
+  const legacy = /^[a-f0-9]{32}:[a-f0-9]{128}$/.test(stored);
+  const modern = /^v2:[a-f0-9]{32}:[a-f0-9]{128}$/.test(stored);
+  const [salt, digest] = legacy || modern ? stored.replace(/^v2:/, '').split(':') : ['0'.repeat(32), '0'.repeat(128)];
+  const candidate = await scrypt(password, salt, 64, legacy ? { N: 16384, r: 8, p: 1 } : passwordOptions);
+  return timingSafeEqual(candidate, Buffer.from(digest, 'hex')) && (legacy || modern);
 }
 
 export function createAuth({
   db,
+  security = createSecurity(db),
+  sendAdminCode,
   collectionSync = createCollectionSync({ db }),
   adminEmail = process.env.ADMIN_EMAIL,
   apiFetch = createSupercellFetch(),
@@ -53,6 +67,11 @@ export function createAuth({
   if (production && !origin.startsWith('https://')) throw Error('APP_ORIGIN debe usar HTTPS en producción');
   const mailer = createMailer();
   const send = sendMail ?? mailer.sendAccountEmail;
+  const sendEnrollment = sendAdminCode ?? ((to, code) => mailer.deliver({
+    to, subject: 'Dark of Clans · Activación de seguridad',
+    text: 'Tu código para activar el autenticador es ' + code +
+      '. Vence en 10 minutos. No lo compartas. Si no lo pediste, cambiá tu contraseña de Dark of Clans.',
+  }));
   const community = createCommunity({ db, history: historyStore });
   const villageProfile = createVillageProfile({ db, community, history: historyStore });
   const village = createVillage({ db, deliver: mailer.deliver });
@@ -80,8 +99,10 @@ export function createAuth({
   const router = express.Router();
   router.use((req, res, next) => {
     res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
-    if (!['GET', 'HEAD'].includes(req.method) && req.get('origin') !== origin)
+    if (!['GET', 'HEAD'].includes(req.method) && req.get('origin') !== origin) {
+      void security.record('origin_rejected');
       return res.status(403).json({ error: 'Origen de solicitud inválido.' });
+    }
     next();
   });
   router.use(
@@ -129,13 +150,19 @@ export function createAuth({
       ?.slice(11);
   const session = async (req) => {
     const value = cookieToken(req);
-    return value
+    const user = value
       ? await db.one(
-          'SELECT users.* FROM sessions JOIN users ON users.id=sessions.user WHERE sessions.token=? AND sessions.expires>?',
+          `SELECT users.*,a.token AS mfa_session,f.user AS enrolled
+           FROM sessions JOIN users ON users.id=sessions.user
+           LEFT JOIN admin_sessions a ON a.token=sessions.token
+           LEFT JOIN admin_mfa f ON f.user=users.id
+           WHERE sessions.token=? AND sessions.expires>?`,
           hash(value),
           Date.now(),
         )
       : null;
+    if (user && (isSiteAdmin(user) || user.enrolled) && !(user.enrolled && user.mfa_session)) return null;
+    return user;
   };
   const requireUser = async (req) => {
     const user = await session(req);
@@ -152,10 +179,11 @@ export function createAuth({
   });
   const clearCookie = (res) =>
     res.clearCookie('cc_session', { path: '/', httpOnly: true, secure: production, sameSite: 'strict' });
-  async function startSession(res, id, db) {
+  async function startSession(res, id, db, verifiedFactor = false) {
     const token = random();
     await db.run('DELETE FROM sessions WHERE expires<?', Date.now());
     await db.run('INSERT INTO sessions VALUES(?,?,?)', hash(token), id, Date.now() + 7 * 86400000);
+    if (verifiedFactor) await db.run('INSERT INTO admin_sessions VALUES(?)', hash(token));
     res.cookie('cc_session', token, {
       httpOnly: true,
       secure: production,
@@ -164,6 +192,7 @@ export function createAuth({
       maxAge: 7 * 86400000,
     });
   }
+  const mfa = createAdminMfa({ db, startSession });
   async function reserveEmail(email, purpose) {
     const now = Date.now(),
       key = hash(purpose + ':' + email);
@@ -363,21 +392,48 @@ export function createAuth({
         password = req.body?.password;
       if (typeof password !== 'string' || password.length > 128) throw fail(400, 'Credenciales inválidas.');
       const user = await db.one('SELECT * FROM users WHERE email=?', email);
-      const [salt, digest] = (user?.password ?? '0'.repeat(32) + ':' + '0'.repeat(128)).split(':');
-      const candidate = await scrypt(password, salt, 64);
-      if (!user || !timingSafeEqual(candidate, Buffer.from(digest, 'hex')))
+      if (!(await checkPassword(password, user?.password))) {
+        await security.record(email === ownerEmail && ownerEmail ? 'admin_failed' : 'login_failed');
         throw fail(401, 'Email o contraseña incorrectos.');
-      await db.transaction(async (db) => {
-        if (
-          (await db.one('SELECT password FROM users WHERE id=? FOR UPDATE', user.id))?.password !== user.password
-        )
+      }
+      const upgraded = user.password.startsWith('v2:') ? null : await passwordHash(password);
+      const challenge = await db.transaction(async (tx) => {
+        const current = await tx.one('SELECT * FROM users WHERE id=? FOR UPDATE', user.id);
+        if (current?.password !== user.password || current.verified !== user.verified)
           throw fail(401, 'Email o contraseña incorrectos.');
-        await startSession(res, user.id, db);
+        if (upgraded) await tx.run('UPDATE users SET password=? WHERE id=?', upgraded, user.id);
+        const enrolled = await tx.one('SELECT 1 FROM admin_mfa WHERE user=?', user.id);
+        if (isSiteAdmin(current) || enrolled) return mfa.begin(tx, current, !!enrolled);
+        await startSession(res, user.id, tx);
       });
+      if (challenge) {
+        if (challenge.code) {
+          if (!(await reserveEmail(email, 'admin_setup'))) throw fail(429, 'Esperá un minuto antes de reenviar el correo.');
+          try {
+            await sendEnrollment(email, challenge.code);
+          } catch (e) {
+            await db.run('DELETE FROM admin_challenges WHERE token=?', hash(challenge.mfa.challenge));
+            reportMailError(e);
+            throw fail(503, 'No se pudo enviar el correo. Intentá reenviarlo más tarde.');
+          }
+        }
+        return res.json({ mfa: challenge.mfa });
+      }
       await recordUsage(req, res, user);
       res.json({ user: publicUser(user) });
     }),
   );
+  router.post('/mfa', attempts, route(async (req, res) => {
+    const result = await mfa.complete(res, req.body, isSiteAdmin);
+    if (result.error) {
+      await security.record('mfa_failed');
+      return res.status(result.expired ? 410 : 401).json(result);
+    }
+    if (result.setup) return res.json({ setup: result.setup });
+    await security.record(result.enrolled ? 'mfa_enrolled' : 'admin_login');
+    await recordUsage(req, res, result.user);
+    res.json({ user: publicUser(result.user) });
+  }));
   router.get(
     '/me',
     route(async (req, res) => {
@@ -388,9 +444,26 @@ export function createAuth({
   );
   async function requireSiteAdmin(req) {
     const user = await requireUser(req);
-    if (!isSiteAdmin(user)) throw fail(403, 'No tenés acceso al panel de administración.');
+    if (!isSiteAdmin(user) || !user.mfa_session) {
+      await security.record('access_denied');
+      throw fail(403, 'No tenés acceso al panel de administración.');
+    }
     return user;
   }
+  router.get('/admin/security', route(async (req, res) => {
+    const user = await requireSiteAdmin(req);
+    res.json(await security.report(user.id));
+  }));
+  router.post('/admin/security/revoke', attempts, route(async (req, res) => {
+    const user = await requireSiteAdmin(req);
+    await db.transaction(async tx => {
+      await tx.one('SELECT id FROM users WHERE id=? FOR UPDATE', user.id);
+      await tx.run('DELETE FROM sessions WHERE user=? AND token<>?', user.id, hash(cookieToken(req)));
+      await tx.run('DELETE FROM admin_challenges WHERE user=?', user.id);
+    });
+    await security.record('revoked');
+    res.json({ ok: true });
+  }));
   router.get('/admin/collection', route(async (req, res) => {
     await requireSiteAdmin(req);
     res.json(await collectionSync.status());
@@ -441,7 +514,11 @@ export function createAuth({
         await db.run('DELETE FROM confirmations WHERE user=?', user.id);
       });
       const verifiedUser = { ...user, verified: 1 };
-      if (isSiteAdmin(verifiedUser)) rememberExcludedBrowser(res);
+      if (isSiteAdmin(verifiedUser)) {
+        rememberExcludedBrowser(res);
+        clearCookie(res);
+        return res.json({ user: null, loginRequired: true });
+      }
       res.json({ user: publicUser(verifiedUser) });
     }),
   );
@@ -510,6 +587,7 @@ export function createAuth({
         if (!row) throw fail(400, 'El enlace es inválido o venció. Solicitá uno nuevo.');
         await db.run('UPDATE users SET password=? WHERE id=?', digest, row.user);
         await db.run('DELETE FROM sessions WHERE user=?', row.user);
+        await db.run('DELETE FROM admin_challenges WHERE user=?', row.user);
         await db.run('DELETE FROM password_resets WHERE user=?', row.user);
         await db.run('DELETE FROM confirmations WHERE user=?', row.user);
       });
@@ -538,8 +616,10 @@ export function createAuth({
         throw fail(400, 'Ingresá un tag y token del juego válidos.');
       if (user.player && user.player !== tag) throw fail(409, 'Esta cuenta ya tiene un jugador vinculado.');
       const check = await coc('players/' + encodeURIComponent(tag) + '/verifytoken', { token: token.trim() });
-      if (check.status !== 'ok')
+      if (check.status !== 'ok') {
+        await security.record('link_failed');
         throw fail(403, 'El token del jugador es inválido o venció. Generá uno nuevo en el juego.');
+      }
       const profile = await getPlayer(tag);
       const clanTag = profile.clan?.tag ?? null;
       try {

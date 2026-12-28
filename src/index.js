@@ -2,7 +2,9 @@ import { supercellDenial } from './supercell-denial.js';
 import { createSupercellFetch } from './supercell-cache.js';
 import { createClanSearch, searchLimit } from './clan-search.js';
 import { seasonStart } from './prizes.js';
-import { openDatabase } from './database/connection.js';
+import { databaseUrl, openDatabase } from './database/connection.js';
+import { loadVault, protectStoredData } from './vault.js';
+import { createSecurity, secureHttp } from './security.js';
 import { createReminderStore, createReminderEngine } from './reminders.js';
 import { createHistoryStore } from './history.js';
 import { createHistoryCollector } from './history-collector.js';
@@ -13,11 +15,22 @@ import { analyzeWar, demoWar } from './war.js';
 import express from 'express';
 import { clan, members, analyze } from './data.js';
 const app = express();
+const vault = await loadVault(databaseUrl());
 const db = await openDatabase().catch((e) => {
   console.error('No se pudo conectar a MySQL:', e.code || e.message);
   process.exit(1);
 });
 if (process.env.RAILWAY_ENVIRONMENT_ID) app.set('trust proxy', 1);
+try {
+  await protectStoredData(db, vault);
+} catch (error) {
+  console.error('No se pudo completar la migración de seguridad. Revisá la clave original y la base de datos.',
+    error.code ?? error.name);
+  await db.close();
+  process.exit(1);
+}
+const security = createSecurity(db);
+secureHttp(app, security);
 const history = createHistoryStore({ db });
 const apiFetch = createSupercellFetch();
 let auth;
@@ -31,7 +44,7 @@ const collector = createHistoryCollector({ history, apiFetch, listClans: linkedC
 const reminderStore = createReminderStore({ history });
 const reminderEngine = createReminderEngine({ history, apiFetch, store: reminderStore, listClans: linkedClans });
 const collectionSync = createCollectionSync({ db });
-auth = createAuth({ db, apiFetch, historyStore: history, historyCollector: collector, reminderStore, reminderEngine, collectionSync });
+auth = createAuth({ db, security, apiFetch, historyStore: history, historyCollector: collector, reminderStore, reminderEngine, collectionSync });
 for (const tag of await linkedClans()) await history.track(tag);
 collector.start();
 reminderEngine.start();

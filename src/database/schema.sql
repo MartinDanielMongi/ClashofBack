@@ -80,6 +80,10 @@ CREATE TABLE IF NOT EXISTS reminder_contacts (
  clan_tag VARCHAR(32) NOT NULL,member_tag VARCHAR(32) NOT NULL,phone VARCHAR(32) NOT NULL,updated_at BIGINT NOT NULL,
  PRIMARY KEY(clan_tag,member_tag)
 );
+CREATE TABLE IF NOT EXISTS protected_contacts (
+ clan_tag VARCHAR(32) NOT NULL,member_tag VARCHAR(32) NOT NULL,phone VARCHAR(180) NOT NULL,updated_at BIGINT NOT NULL,
+ PRIMARY KEY(clan_tag,member_tag)
+);
 CREATE TABLE IF NOT EXISTS war_reminders (
  id BIGINT PRIMARY KEY AUTO_INCREMENT,war_id BIGINT NOT NULL,clan_tag VARCHAR(32) NOT NULL,member_tag VARCHAR(32) NOT NULL,
  member_name VARCHAR(255) NOT NULL,clan_name VARCHAR(255) NOT NULL,end_time VARCHAR(32) NOT NULL,status VARCHAR(32) NOT NULL,
@@ -88,6 +92,10 @@ CREATE TABLE IF NOT EXISTS war_reminders (
 );
 CREATE TABLE IF NOT EXISTS discord_channels (
  clan_tag VARCHAR(32) PRIMARY KEY, webhook VARCHAR(300) NOT NULL, channel_id VARCHAR(20) NOT NULL,
+ automatic TINYINT NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS protected_channels (
+ clan_tag VARCHAR(32) PRIMARY KEY, webhook VARCHAR(600) NOT NULL, channel_id VARCHAR(20) NOT NULL,
  automatic TINYINT NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS discord_members (
@@ -130,6 +138,25 @@ CREATE TABLE IF NOT EXISTS collection_sync (
  id TINYINT PRIMARY KEY, state VARCHAR(16) NOT NULL DEFAULT 'idle', started_at BIGINT,
  finished_at BIGINT, success_at BIGINT, next_at BIGINT NOT NULL DEFAULT 0,
  added INT NOT NULL DEFAULT 0, issues TEXT
+);
+CREATE TABLE IF NOT EXISTS security_key_check (
+ id TINYINT PRIMARY KEY, probe VARCHAR(180) NOT NULL
+);
+CREATE TABLE IF NOT EXISTS admin_mfa (
+ user BIGINT PRIMARY KEY, secret VARCHAR(180) NOT NULL, last_step BIGINT NOT NULL, recovery TEXT NOT NULL,
+ FOREIGN KEY (user) REFERENCES users(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS admin_challenges (
+ token CHAR(64) PRIMARY KEY, user BIGINT NOT NULL, expires BIGINT NOT NULL, attempts INT NOT NULL DEFAULT 0,
+ email_hash CHAR(64), pending_secret VARCHAR(180), recovery TEXT,
+ INDEX(expires), FOREIGN KEY (user) REFERENCES users(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS admin_sessions (
+ token CHAR(64) PRIMARY KEY, FOREIGN KEY (token) REFERENCES sessions(token) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS security_events (
+ bucket BIGINT NOT NULL, event_type VARCHAR(40) NOT NULL, occurrences INT NOT NULL, last_at BIGINT NOT NULL,
+ PRIMARY KEY(bucket,event_type)
 );
 CREATE TABLE IF NOT EXISTS dark_of_clans_migrations (
  migration_id VARCHAR(100) PRIMARY KEY, applied_at BIGINT NOT NULL, details TEXT NOT NULL

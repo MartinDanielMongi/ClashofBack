@@ -1,4 +1,5 @@
 import { analyzeWar } from './war.js';
+import { discordContext } from './vault.js';
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 const windowMs = 2 * 60 * 60 * 1000;
@@ -55,16 +56,16 @@ export function createDiscordReminders({ db, freshWar, now, discordFetch = fetch
     if (hook?.type !== 1 || !validId(hook.channel_id) || !validId(hook.guild_id))
       throw fail(400, 'Usá un webhook de un canal de texto de tu servidor.');
     await db.run(
-      `INSERT INTO discord_channels(clan_tag,webhook,channel_id) VALUES(?,?,?)
+      `INSERT INTO protected_channels(clan_tag,webhook,channel_id) VALUES(?,?,?)
        ON DUPLICATE KEY UPDATE webhook=VALUES(webhook),channel_id=VALUES(channel_id),automatic=0`,
-      tag, url, hook.channel_id,
+      tag, db.vault.seal(discordContext(tag), url), hook.channel_id,
     );
   }
   async function setAutomatic(tag, enabled) {
     if (typeof enabled !== 'boolean') throw fail(400, 'Indicá si querés activar el aviso automático.');
-    if (!(await db.one('SELECT 1 FROM discord_channels WHERE clan_tag=?', tag)))
+    if (!(await db.one('SELECT 1 FROM protected_channels WHERE clan_tag=?', tag)))
       throw fail(409, 'Primero conectá un canal de Discord.');
-    await db.run('UPDATE discord_channels SET automatic=? WHERE clan_tag=?', enabled ? 1 : 0, tag);
+    await db.run('UPDATE protected_channels SET automatic=? WHERE clan_tag=?', enabled ? 1 : 0, tag);
   }
   async function saveMember(tag, member, id) {
     if (!validId(id)) throw fail(400, 'Usá el ID numérico de usuario de Discord.');
@@ -77,7 +78,7 @@ export function createDiscordReminders({ db, freshWar, now, discordFetch = fetch
     'SELECT member_tag AS tag, discord_id AS discordId FROM discord_members WHERE clan_tag=? ORDER BY member_tag', tag,
   );
   async function list(tag) {
-    const channel = await db.one('SELECT channel_id AS channelId,automatic FROM discord_channels WHERE clan_tag=?', tag);
+    const channel = await db.one('SELECT channel_id AS channelId,automatic FROM protected_channels WHERE clan_tag=?', tag);
     const alerts = await db.all(
       `SELECT a.war_id AS warId,a.sent_at AS sentAt,a.last_error AS error,a.automatic_used AS automaticUsed
        FROM discord_alerts a JOIN history_wars w ON w.id=a.war_id
@@ -102,7 +103,7 @@ export function createDiscordReminders({ db, freshWar, now, discordFetch = fetch
     if (!ids.length) throw fail(409, 'Ya no quedan jugadores con ataques pendientes y Discord vinculado.');
 
     // Reservar antes del POST evita duplicados entre procesos, incluso si Discord tarda en contestar.
-    const channel = await db.one('SELECT webhook,channel_id,automatic FROM discord_channels WHERE clan_tag=?', tag);
+    const channel = await db.one('SELECT webhook,channel_id,automatic FROM protected_channels WHERE clan_tag=?', tag);
     if (!channel || (automatic && !channel.automatic)) throw fail(409, 'Discord no está habilitado para este envío.');
     if (!automatic && channelId !== channel.channel_id)
       throw fail(409, 'El canal de Discord cambió. Revisalo antes de enviar.');
@@ -115,7 +116,7 @@ export function createDiscordReminders({ db, freshWar, now, discordFetch = fetch
     );
     if (!claim.affectedRows) throw fail(409, 'Ya se solicitó este aviso. Esperá un minuto para repetirlo.');
     try {
-      const message = await discord(channel.webhook, payload(war, row, ids, remaining));
+      const message = await discord(db.vault.open(discordContext(tag), channel.webhook), payload(war, row, ids, remaining));
       if (!message?.id) throw fail(502, 'Discord no confirmó el envío. Revisá el canal.');
     } catch (error) {
       await db.run('UPDATE discord_alerts SET last_error=? WHERE war_id=?', error.message, warId);
@@ -127,7 +128,7 @@ export function createDiscordReminders({ db, freshWar, now, discordFetch = fetch
 
   async function tick(linkedClans) {
     const due = await db.all(
-      `SELECT w.id,w.clan_tag FROM discord_channels c JOIN history_wars w ON w.clan_tag=c.clan_tag
+      `SELECT w.id,w.clan_tag FROM protected_channels c JOIN history_wars w ON w.clan_tag=c.clan_tag
        LEFT JOIN discord_alerts a ON a.war_id=w.id
        WHERE c.automatic=1 AND w.state='inWar' AND w.end_time>? AND w.end_time<=?
          AND COALESCE(a.automatic_used,0)=0
@@ -148,7 +149,7 @@ export function createDiscordReminders({ db, freshWar, now, discordFetch = fetch
 
   return {
     list, connect, setAutomatic, saveMember, send, tick,
-    disconnect: tag => db.run('DELETE FROM discord_channels WHERE clan_tag=?', tag),
+    disconnect: tag => db.run('DELETE FROM protected_channels WHERE clan_tag=?', tag),
     removeMember: (tag, member) => db.run('DELETE FROM discord_members WHERE clan_tag=? AND member_tag=?', tag, member),
   };
 }
